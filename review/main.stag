@@ -1,0 +1,19 @@
+external git : array[string] -> bool -> int = "reviewGit" [@@js]
+
+let run args = exit (git args false)
+
+let main : unit =
+  match argv () with
+  | Cons *("status", []) -> run [|"status"; "--short"|]
+  | Cons *("log", []) -> run [|"log"; "--oneline"; "-20"|]
+  | Cons *("diff", []) ->
+    (* An unborn branch has no HEAD. Show the index and working tree separately. *)
+    (match git [|"rev-parse"; "--verify"; "HEAD"|] true with
+     | 0 -> run [|"diff"; "--no-ext-diff"; "--no-textconv"; "HEAD"; "--"|]
+     | _ ->
+       (match git [|"diff"; "--no-ext-diff"; "--no-textconv"; "--cached"; "--"|] false with
+        | 0 -> run [|"diff"; "--no-ext-diff"; "--no-textconv"; "--"|]
+        | code -> exit code))
+  | _ ->
+    prerr_endline "Usage: node dist/review.mjs diff|status|log";
+    exit 2
