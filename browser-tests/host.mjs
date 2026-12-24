@@ -1,0 +1,78 @@
+import { spawn } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+
+const { chromium } = await import(join(process.env.PLAYWRIGHT_DRIVER, 'index.mjs'))
+const steps = []
+const fixtures = []
+export function fixture(name, text) { fixtures.push([name, text]) }
+export function fill(selector, value) { steps.push(page => page.locator(selector).fill(value)) }
+export function click(selector) { steps.push(page => page.locator(selector).click()) }
+export function visible(selector, hasText) {
+  steps.push(page => page.locator(selector, { hasText }).waitFor({ state: 'visible' }))
+}
+export function acceptDialog() {
+  steps.push(page => { page.once('dialog', dialog => dialog.accept()) })
+}
+export function reload() { steps.push(page => page.reload()) }
+
+async function test() {
+  const home = mkdtempSync(join(tmpdir(), 'prigh-browser-'))
+  let browser, server, closed
+  try {
+    for (const [name, text] of fixtures) writeFileSync(join(home, name), text)
+    browser = await chromium.launch({ channel: 'chromium', headless: true, timeout: 120000 })
+    const page = await browser.newPage()
+    page.setDefaultTimeout(10000)
+    const errors = []
+    page.on('pageerror', error => errors.push(error))
+    page.on('response', res => {
+      if (res.status() >= 400) errors.push(new Error(res.status() + ' ' + res.url()))
+    })
+    server = spawn('./prigh', ['-web'], {
+      env: { ...process.env, PORT: '0', PRIGH_FAUX: '1', PRIGH_HOME: home, PRIGH_WORKSPACE: home },
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    closed = new Promise(resolve => server.once('close', resolve))
+    const origin = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('No server URL reported')), 10000)
+      server.once('error', reject)
+      closed.then(code => {
+        clearTimeout(timer)
+        reject(new Error('Server exited with code ' + code))
+      })
+      for (const input of [server.stdout, server.stderr]) {
+        createInterface({ input }).on('line', line => {
+          console.log(line)
+          const url = line.match(/http:\/\/(?:127\.0\.0\.1|localhost):\d+/)
+          if (url) {
+            clearTimeout(timer)
+            resolve(url[0])
+          }
+        })
+      }
+    })
+    await page.goto(origin)
+    try {
+      for (const step of steps) await step(page)
+    } catch (error) {
+      console.error(await page.locator('body').innerText(), errors)
+      throw error
+    }
+    if (errors.length) throw new AggregateError(errors, 'Browser errors')
+  } finally {
+    server?.kill()
+    await closed
+    await browser?.close()
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
+export function run() {
+  test().then(() => console.log('Chromium integration passed'), error => {
+    console.error(error)
+    process.exitCode = 1
+  })
+}

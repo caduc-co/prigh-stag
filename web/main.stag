@@ -1,0 +1,215 @@
+module J = Serialization.Json
+module S = Core.String
+module Int = Core.Int
+module L = Core.List
+module M = Markdown
+external request : string -> string -> string -> (int -> string -> unit) -> unit = "request" [@@js]
+external encode : string -> string = "encodePath" [@@js]
+external html : string -> string -> bool -> unit = "html" [@@js]
+external label : string -> string -> unit = "label" [@@js]
+external disable : string -> bool -> unit = "disable" [@@js]
+external hide : string -> bool -> unit = "hide" [@@js]
+external toggle : string -> bool -> unit = "toggle" [@@js]
+external confirm : string -> bool = "confirmDelete" [@@js]
+external input : unit -> string = "input" [@@js]
+external fill : string -> unit = "fill" [@@js]
+external focus : unit -> unit = "focusInput" [@@js]
+external bind : (string -> string -> unit) -> (string -> bool -> bool -> bool -> bool) -> (unit -> unit) -> unit = "bind" [@@js]
+
+let api = "/api/sessions"
+let path id = M.join [api; "/"; encode id]
+let selected = Ptr.make ""
+let title = Ptr.make "New session"
+let pending = Ptr.make false
+let busy = Ptr.make false
+let drawer = Ptr.make false
+let revision = Ptr.make 0
+let polling = Ptr.make false
+let poll_error = Ptr.make false
+let last = Ptr.make ""
+let history = Ptr.make ""
+let list_html = Ptr.make ""
+let error s = label "error" s
+
+let field key obj =
+  match obj with
+  | J.Object fields ->
+    (match L.find (fun pair -> match pair with k, _ -> S.equal k key) fields with
+     | Some (_, value) -> value
+     | None -> J.Null)
+  | _ -> J.Null
+let get key obj = match field key obj with J.Text s -> s | _ -> ""
+let name obj = match get "title" obj with "" -> "New session" | s -> s
+let message role content =
+  match role with
+  | "user" -> M.join ["<article class=\"user\">"; M.escape content; "</article>"]
+  | _ -> M.join ["<article class=\"assistant\"><strong class=\"author\">Prigh</strong>";
+                 M.render content; "</article>"]
+
+let controls (_ : unit) =
+  let locked = match pending.*, busy.* with false, false -> false | _ -> true in
+  hide "busy" (match locked with true -> false | false -> true);
+  disable "delete" (match selected.* with "" -> true | _ -> locked);
+  disable "new" pending.*;
+  disable "send" (match S.strip (input ()) with "" -> true | _ -> locked)
+
+let invalidate (_ : unit) =
+  revision.* <- Int.succ revision.*;
+  polling.* <- false
+
+let call verb url body success failure =
+  let stamp = revision.* in
+  request verb url body (fun status raw ->
+    match Int.equal stamp revision.* with
+    | false -> ()
+    | true ->
+      let connected = Int.gt status 0 in
+      toggle "offline" (match connected with true -> false | false -> true);
+      label "status" (match connected with true -> "Connected" | false -> "Reconnecting…");
+      match status, J.parse raw with
+      | 0, _ -> failure "Could not reach Prigh. Check your connection."
+      | 204, _ -> success raw J.Null
+      | 200, Error _ ->
+        (match verb with "DELETE" -> success raw J.Null | _ -> failure "Invalid server response")
+      | _, Ok obj ->
+        (match Int.div status 100 with
+         | 2 -> success raw obj
+         | _ -> failure (match get "error" obj with "" -> "Request failed" | s -> s))
+      | _ -> failure "Invalid server response")
+
+let sessions xs =
+  let row obj =
+    let id = get "id" obj in
+    let current = match S.equal id selected.* with true -> "true" | false -> "false" in
+    M.join ["<button data-action=\"open\" aria-current=\""; current;
+            "\" data-value=\""; M.escape id; "\">"; M.escape (name obj); "</button>"]
+  in
+  let content = match xs with [] -> "<p>No sessions yet</p>" | _ -> M.join (L.map row xs) in
+  match S.equal content list_html.* with
+  | true -> ()
+  | false -> list_html.* <- content; html "sessions" content false
+
+let display raw obj =
+  match S.equal raw last.* with
+  | true -> ()
+  | false ->
+    let fresh = S.is_empty last.* in
+    last.* <- raw;
+    title.* <- name obj;
+    label "title" title.*;
+    busy.* <- (match field "busy" obj with J.Bool true -> true | _ -> false);
+    let row m = message (get "role" m) (get "content" m) in
+    history.* <- (match field "messages" obj with J.Array xs -> M.join (L.map row xs) | _ -> "");
+    hide "welcome" (match history.*, busy.* with "", false -> false | _ -> true);
+    controls ();
+    html "messages" history.* fresh
+
+let reset id =
+  invalidate ();
+  selected.* <- id;
+  last.* <- "";
+  history.* <- "";
+  busy.* <- false;
+  label "title" "New session";
+  html "messages" "" true;
+  hide "welcome" false;
+  controls ()
+
+let poll (_ : unit) =
+  match pending.*, polling.* with
+  | false, false ->
+    polling.* <- true;
+    let failed reason = polling.* <- false; poll_error.* <- true; error reason in
+    let complete (_ : unit) =
+      polling.* <- false;
+      match poll_error.* with
+      | false -> ()
+      | true -> poll_error.* <- false; error ""
+    in
+    call "GET" api "" (fun _ data ->
+      match data with
+      | J.Array xs ->
+        (match selected.*, xs with
+         | "", Cons *(obj, _) -> selected.* <- get "id" obj
+         | _ ->
+           (match L.find (fun obj -> S.equal (get "id" obj) selected.*) xs with
+            | None -> (match selected.* with "" -> () | _ -> reset "")
+            | Some _ -> ()));
+        sessions xs;
+        (match selected.* with
+         | "" -> complete ()
+         | id -> call "GET" (path id) "" (fun raw obj ->
+             complete (); display raw obj) failed)
+      | _ -> failed "Invalid session list") failed
+  | _ -> ()
+
+let start (_ : unit) =
+  invalidate ();
+  poll_error.* <- false;
+  error "";
+  pending.* <- true;
+  controls ()
+let finish (_ : unit) =
+  pending.* <- false;
+  controls ();
+  poll ()
+let failed reason = error reason; finish ()
+
+let create next failure =
+  call "POST" api "{}" (fun _ obj ->
+    match get "id" obj with
+    | "" -> failure "Missing session ID"
+    | id -> reset id; next id) failure
+
+let send (_ : unit) =
+  match pending.*, busy.*, S.strip (input ()) with
+  | false, false, "" -> ()
+  | false, false, content ->
+    start ();
+    fill "";
+    let restore reason =
+      fill (match input () with "" -> content | draft -> M.join [content; "\n"; draft]);
+      html "messages" history.* false;
+      hide "welcome" (match history.* with "" -> false | _ -> true);
+      failed reason
+    in
+    let post id =
+      let body = J.to_string (J.Object [("content", J.Text content)]) in
+      hide "welcome" true;
+      html "messages" (M.join [history.*; message "user" content]) true;
+      call "POST" (S.append (path id) "/messages") body
+        (fun raw obj -> last.* <- ""; display raw obj; finish ())
+        restore
+    in
+    (match selected.* with "" -> create post restore | id -> post id)
+  | _ -> ()
+
+let menu state = drawer.* <- state; toggle "drawer" state
+let action kind value =
+  match kind, pending.* with
+  | "menu", _ -> menu (match drawer.* with true -> false | false -> true)
+  | "close", _ -> menu false
+  | "input", _ -> controls ()
+  | "prompt", _ -> fill value; controls (); focus ()
+  | "send", _ -> send ()
+  | "open", false -> menu false; reset value; busy.* <- true; controls (); poll ()
+  | "new", false -> menu false; start (); create (fun _ -> finish (); focus ()) failed
+  | "delete", false ->
+    (match selected.*, busy.* with
+     | "", _ -> ()
+     | id, false ->
+       (match confirm (M.join ["Delete “"; title.*; "” and all its messages?"]) with
+        | true -> start (); call "DELETE" (path id) "" (fun _ _ -> reset ""; finish ()) failed
+        | false -> ())
+     | _ -> ())
+  | _ -> ()
+
+let key k modifier shift typing =
+  match k, modifier, shift, typing with
+  | "Enter", _, false, true -> send (); true
+  | "k", true, _, _ -> action "new" ""; true
+  | "/", false, _, false -> focus (); true
+  | "Escape", _, _, _ -> menu false; true
+  | _ -> false
+
+let main = bind action key poll; poll ()

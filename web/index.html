@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<title>Prigh</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+  <symbol id="mark" viewBox="0 0 40 40">
+    <rect width="40" height="40" rx="12" fill="#ff815f"/>
+    <path d="M11 12l8 8-8 8m11-1h8" stroke="#241f29" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+</svg>
+<aside id="sidebar">
+  <div class="brand"><svg><use href="#mark"/></svg>Prigh</div>
+  <button id="new" data-action="new"><b>＋</b> New session <kbd>⌘ / Ctrl K</kbd></button>
+  <h2>Sessions</h2>
+  <nav id="sessions" aria-label="Sessions"></nav>
+  <div class="connection"><i id="dot"></i><span id="status">Connecting…</span></div>
+</aside>
+<button id="shade" data-action="close" aria-label="Close sessions"></button>
+<main>
+  <header>
+    <button id="menu" data-action="menu" aria-label="Toggle sessions" aria-controls="sidebar">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></svg>
+    </button>
+    <strong id="title">New session</strong>
+    <button id="delete" data-action="delete" disabled aria-label="Delete session" title="Delete session">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
+    </button>
+  </header>
+  <section id="scroll">
+    <div id="welcome">
+      <svg><use href="#mark"/></svg>
+      <h1>What shall we build?</h1>
+      <p>Ask Prigh about your workspace or describe a change.</p>
+      <div class="ideas">
+        <button data-action="prompt" data-value="Give me a tour of this project and explain how the main components fit together."><b>⌘</b> Explore project</button>
+        <button data-action="prompt" data-value="Review my changes and flag any likely regressions."><b>✓</b> Review changes</button>
+        <button data-action="prompt" data-value="Help me debug this error: "><b>&gt;_</b> Debug an error</button>
+      </div>
+    </div>
+    <div id="messages" role="log" aria-label="Conversation"></div>
+    <div id="busy" hidden>Prigh is working<span>…</span></div>
+  </section>
+  <footer>
+    <div id="error" role="alert"></div>
+    <form>
+      <textarea id="draft" aria-label="Message Prigh" placeholder="Message Prigh…" rows="1"></textarea>
+      <button id="send" type="submit" aria-label="Send message" disabled>↑</button>
+    </form>
+    <small>Enter to send <span>·</span> Shift + Enter for a new line <span>·</span> / to focus</small>
+  </footer>
+</main>
+<script>
+const el = id => document.getElementById(id)
+// Stag strings hold UTF-8 bytes.
+const encoder = new TextEncoder(), decoder = new TextDecoder()
+const bytes = s => Array.from(encoder.encode(s), n => String.fromCharCode(n)).join('')
+const str = s => decoder.decode(Uint8Array.from(s, c => c.charCodeAt(0)))
+const draft = el('draft')
+function resize() {
+  draft.style.height = 'auto'
+  draft.style.height = draft.scrollHeight + 'px'
+}
+globalThis.__stag_externals = {
+  request(method, path, body, done) {
+    const options = {method, signal: AbortSignal.timeout(method === 'GET' ? 15000 : 1800000)}
+    if (method !== 'GET') options.headers = {'X-Prigh':'1','Content-Type':'application/json'}
+    if (body) options.body = str(body)
+    fetch(str(path), options).then(async r => [BigInt(r.status), bytes(await r.text())])
+      .then(args => done(...args), () => done(0n, ''))
+  },
+  encodePath: s => encodeURIComponent(str(s)),
+  html(id, value, force) {
+    const box = el('scroll')
+    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80
+    el(id).innerHTML = str(value)
+    if (id === 'messages' && (force || atEnd)) box.scrollTop = box.scrollHeight
+  },
+  label: (id, s) => el(id).textContent = str(s),
+  disable: (id, b) => el(id).disabled = b,
+  hide: (id, b) => el(id).hidden = b,
+  toggle: (name, b) => document.body.classList.toggle(name, b),
+  confirmDelete: s => confirm(str(s)),
+  input: () => bytes(draft.value),
+  fill(s) { draft.value = str(s); resize() },
+  focusInput: () => draft.focus(),
+  bind(action, key, tick) {
+    document.addEventListener('click', e => {
+      const button = e.target.closest('[data-action]')
+      if (!button) return
+      if (button.dataset.action === 'copy') {
+        navigator.clipboard?.writeText(button.closest('figure').querySelector('code').textContent)
+          .then(() => button.textContent = 'Copied', () => button.textContent = 'Copy failed')
+        setTimeout(() => button.textContent = 'Copy', 1800)
+      } else action(button.dataset.action, bytes(button.dataset.value || ''))
+    })
+    document.querySelector('form').onsubmit = e => { e.preventDefault(); action('send','') }
+    draft.oninput = () => { resize(); action('input','') }
+    document.addEventListener('keydown', e => {
+      if (!e.isComposing && !e.altKey && key(e.key, e.ctrlKey || e.metaKey, e.shiftKey, e.target === draft))
+        e.preventDefault()
+    })
+    setInterval(() => { if (!document.hidden) tick() }, 3000)
+    window.addEventListener('focus', () => tick())
+  }
+}
+</script>
+<script type="module" src="/web.mjs"></script>
+</body>
+</html>

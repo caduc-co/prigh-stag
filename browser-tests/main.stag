@@ -1,0 +1,29 @@
+external fixture : string -> string -> unit = "fixture" [@@js]
+external fill : string -> string -> unit = "fill" [@@js]
+external click : string -> unit = "click" [@@js]
+external visible : string -> string -> unit = "visible" [@@js]
+external accept_dialog : unit -> unit = "acceptDialog" [@@js]
+external reload : unit -> unit = "reload" [@@js]
+external run : unit -> unit = "run" [@@js]
+
+let prompt = "read proof.txt"
+let answer = "Chromium found <proof> & kept it"
+
+let check_turn _unit =
+  visible ".user" prompt;
+  visible ".assistant" answer
+
+let main =
+  fixture "proof.txt" answer;
+  visible "#sessions" "No sessions yet";
+  fill "#draft" prompt;
+  click "#send";
+  check_turn ();
+  reload ();
+  check_turn ();
+  accept_dialog ();
+  click "#delete";
+  visible "#sessions" "No sessions yet";
+  reload ();
+  visible "#sessions" "No sessions yet";
+  run ()

@@ -1,0 +1,83 @@
+module S = Core.String
+module Int = Core.Int
+module B = Core.Buffer
+let join xs = S.concat "" xs
+
+let escape s =
+  let b = B.create () in
+  S.iter (fun c ->
+    match c with
+    | '&' -> B.add_string b "&amp;"
+    | '<' -> B.add_string b "&lt;"
+    | '>' -> B.add_string b "&gt;"
+    | '"' -> B.add_string b "&quot;"
+    | _ -> B.add_char b c) s;
+  B.contents b
+
+(* Parse delimiters on the original bytes. Only fixed tags enter the output. *)
+let inline_text s =
+  let b = B.create () in
+  let n = S.length s in
+  let add x = B.add_string b x in
+  let at i token =
+    match Int.le (Int.add i (S.length token)) n with
+    | false -> false
+    | true -> S.equal token (S.sub s i (S.length token))
+  in
+  let scan i =
+    let pair token tag =
+      let start = Int.add i (S.length token) in
+      let seek j =
+        match Int.ge j n with
+        | true -> add token; scan start
+        | false ->
+          match at j token with
+          | false -> seek (Int.succ j)
+          | true ->
+            add (join ["<"; tag; ">"; escape (S.sub s start (Int.sub j start)); "</"; tag; ">"]);
+            scan (Int.add j (S.length token))
+      in seek start
+    in
+    match Int.lt i n with
+    | false -> ()
+    | true ->
+      match S.get s i with
+      | '`' -> pair "`" "code"
+      | '*' ->
+        (match at i "**" with
+         | true -> pair "**" "strong"
+         | false -> pair "*" "em")
+      | c -> add (escape (S.of_char c)); scan (Int.succ i)
+  in scan 0; B.contents b
+
+let render raw =
+  let b = B.create () in
+  let add s = B.add_string b s in
+  let block tag text =
+    add (join ["<"; tag; ">"; inline_text text; "</"; tag; ">"])
+  in
+  let close_code (_ : unit) = add "</code></pre></figure>" in
+  let lines fenced xs =
+    match xs with
+    | [] -> (match fenced with true -> close_code () | false -> ())
+    | Cons *(line, rest) ->
+      let s = S.strip line in
+      match S.starts_with "```" s, fenced with
+      | true, true -> close_code (); lines false rest
+      | true, false ->
+        add (join ["<figure><figcaption>"; escape (S.drop_prefix s 3);
+          "<button data-action=\"copy\">Copy</button></figcaption><pre><code>"]);
+        lines true rest
+      | false, true -> add (escape line); add "\n"; lines true rest
+      | false, false ->
+        (match S.starts_with "# " s, S.starts_with "## " s, S.starts_with "### " s,
+               S.starts_with "> " s, S.starts_with "- " s, S.starts_with "* " s with
+         | true, _, _, _, _, _ -> block "h2" (S.drop_prefix s 2)
+         | _, true, _, _, _, _ -> block "h3" (S.drop_prefix s 3)
+         | _, _, true, _, _, _ -> block "h4" (S.drop_prefix s 4)
+         | _, _, _, true, _, _ -> block "blockquote" (S.drop_prefix s 2)
+         | _, _, _, _, true, _ -> block "li" (S.drop_prefix s 2)
+         | _, _, _, _, _, true -> block "li" (S.drop_prefix s 2)
+         | _ -> block "div" s);
+        lines false rest
+  in lines false (S.split_on_char '\n' raw); B.contents b
