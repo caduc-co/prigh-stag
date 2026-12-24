@@ -1,5 +1,6 @@
 import * as fs from 'node:fs'
 import path from 'node:path'
+import {randomUUID} from 'node:crypto'
 import { createInterface } from 'node:readline'
 
 // Stag strings carry UTF-8 bytes in Latin-1 code units.
@@ -37,6 +38,7 @@ function resolveSafe(name) {
   let file = fs.realpathSync(process.env.PRIGH_WORKSPACE || '.')
   for (const part of name.split('/')) {
     if (!part || part === '.') continue
+    if (part === '.git') throw Error('Git metadata is outside the tool scope')
     file = path.join(file, part)
     if (fs.lstatSync(file).isSymbolicLink()) throw Error('Symlink refused')
   }
@@ -58,9 +60,26 @@ function attempt(fn) {
 export const agentRead = name => attempt(() => read(resolveSafe(text(name))))
 export const agentWrite = (name, original, data) => attempt(() => {
   const file = resolveSafe(text(name))
-  if (bytes(read(file)) !== original) throw Error('File changed since read')
   if (data.length > 1024 * 1024) throw Error('Edited file exceeds 1 MiB')
-  fs.writeFileSync(file, Buffer.from(data, 'latin1'), {flag: fs.constants.O_WRONLY | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW})
+  const stat = fs.lstatSync(file)
+  fs.accessSync(file, fs.constants.W_OK)
+  if (stat.uid !== process.getuid()) throw Error('Only owned files can be edited')
+  // A short write or full disk must leave the original untouched.
+  const tmp = path.join(path.dirname(file), '.prigh-' + randomUUID())
+  const fd = fs.openSync(tmp, 'wx', 0o600)
+  try {
+    fs.writeFileSync(fd, Buffer.from(data, 'latin1'))
+    fs.fchmodSync(fd, stat.mode & 0o777)
+    fs.fsyncSync(fd)
+    if (resolveSafe(text(name)) !== file || bytes(read(file)) !== original)
+      throw Error('File changed since read')
+    fs.renameSync(tmp, file)
+  } catch (error) {
+    fs.rmSync(tmp, {force:true})
+    throw error
+  } finally {
+    fs.closeSync(fd)
+  }
   return 'Edited ' + text(name)
 })
 

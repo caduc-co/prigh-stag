@@ -58,6 +58,9 @@ const server = createServer(async (req, res) => {
 
 try {
   fs.writeFileSync(dir + '/file', 'old 🌏')
+  fs.chmodSync(dir + '/file', 0o750)
+  fs.mkdirSync(dir + '/.git')
+  fs.writeFileSync(dir + '/.git/config', 'metadata')
   fs.writeFileSync(dir + '/multiple', 'aaa')
   fs.symlinkSync('..', dir + '/escape')
   assert.equal(await run('Hello 🌏'), 'Faux: Hello 🌏')
@@ -67,11 +70,12 @@ try {
   assert.equal(await run('read file', {PRIGH_MODE:'chat'}), 'Faux: read file')
   await run('edit file old new', {PRIGH_MODE:'plan', PRIGH_ALLOW_EDIT:'1'}, true)
   const edit = {PRIGH_ALLOW_EDIT:'1'}
-  for (const cmd of ['read ../agent.mjs', 'read /etc/passwd', 'read escape/agent.mjs', 'edit multiple aa b'])
+  for (const cmd of ['read .git/config', 'read ../agent.mjs', 'read /etc/passwd', 'read escape/agent.mjs', 'edit multiple aa b'])
     await run(cmd, edit, true)
   await run('edit file old new', {}, true)
   await run('edit file old => new', edit)
   assert.equal(fs.readFileSync(dir + '/file', 'utf8'), 'new 🌏')
+  assert.equal(fs.statSync(dir + '/file').mode & 0o777, 0o750)
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const base = 'http://127.0.0.1:' + server.address().port
