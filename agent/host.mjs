@@ -1,5 +1,7 @@
 import * as fs from 'node:fs'
 import path from 'node:path'
+import {execFileSync} from 'node:child_process'
+import {fileURLToPath} from 'node:url'
 import {randomUUID} from 'node:crypto'
 import { createInterface } from 'node:readline'
 
@@ -56,6 +58,21 @@ function attempt(fn) {
   try { return {$tag:'Ok', _0:bytes(fn())} }
   catch (e) { return {$tag:'Error', _0:bytes(e.message)} }
 }
+
+export const agentReview = command => attempt(() => {
+  const cwd = resolveSafe('.')
+  const options = {
+    cwd, env: {PATH: process.env.PATH, PRIGH_WORKSPACE: cwd, GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: 'false'},
+    encoding: 'utf8', timeout: 10000, maxBuffer: 256 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe']
+  }
+  const root = execFileSync('git', ['rev-parse', '--show-toplevel'], options).trimEnd()
+  if (root !== cwd) throw Error('Select the repository root as the workspace')
+  const review = fileURLToPath(new URL('../dist/review.mjs', import.meta.url))
+  return execFileSync(process.execPath, [review, command], options) || 'No changes'
+})
 
 export const agentRead = name => attempt(() => read(resolveSafe(text(name))))
 export const agentWrite = (name, original, data) => attempt(() => {

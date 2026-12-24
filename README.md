@@ -20,7 +20,7 @@ Run `./prigh` for an interactive terminal conversation or pass a prompt for one 
 
 ## Providers and tools
 
-Set OPENAI_API_KEY for OpenAI, or PRIGH_PROVIDER=anthropic and ANTHROPIC_API_KEY for Anthropic. PRIGH_PROVIDER selects `openai` or `anthropic`. PRIGH_MODEL overrides the model. OPENAI_BASE_URL and ANTHROPIC_BASE_URL accept API roots including the version segment. Use `-faux` for offline testing. Try `list`, `read README.md` or `search example` in faux mode.
+Set OPENAI_API_KEY for OpenAI, or PRIGH_PROVIDER=anthropic and ANTHROPIC_API_KEY for Anthropic. PRIGH_PROVIDER selects `openai` or `anthropic`. PRIGH_MODEL overrides the model. OPENAI_BASE_URL and ANTHROPIC_BASE_URL accept API roots including the version segment. Use `-faux` for offline testing. Try `list`, `read README.md` `search example`, `diff` or `status` in faux mode. Git tools require the workspace to be the root of a repository.
 
 The workspace defaults to the calling directory. Use `-cwd DIR` to select another. Read access can send file contents to the chosen provider. Choose a trusted workspace without secrets. PRIGH_MODE selects `plan` (read-only, default), `chat` (no workspace tools) or `auto-edit` (replace a unique string in an existing file without confirmation). PRIGH_ALLOW_EDIT=1 selects auto-edit when PRIGH_MODE is unset. Except in chat mode, online requests include the workspace’s root AGENTS.md if readable. Only enable edits in a trusted checkout. The file checks do not isolate the agent from concurrent filesystem changes.
 

@@ -46,6 +46,13 @@ try {
   const before = index()
   assert.equal(review(['status']), 'MM example\n?? extra\n')
   assert.match(review(['diff']), /\+staged\n\+working/)
+  const agent = fileURLToPath(new URL('../dist/agent.mjs', import.meta.url))
+  const ask = content => execFileSync(process.execPath, [agent], {
+    env: {...env, PRIGH_FAUX: '1'}, encoding: 'utf8',
+    input: JSON.stringify([{role: 'user', content}]) + '\n'
+  })
+  assert.match(ask('diff'), /\+staged\n\+working/)
+  assert.match(ask('status'), /MM example/)
   assert.match(review(['log']), / fixture\n/)
   assert.equal(review(['status'], { cwd, env: { ...env, PRIGH_WORKSPACE: undefined } }),
     'MM example\n?? extra\n')

@@ -5,6 +5,7 @@ module L = Core.List
 external start : (string -> unit) -> unit = "agentStart" [@@js]
 external post : string -> string -> string -> (string -> unit) -> unit = "agentPost" [@@js]
 external env : string -> string = "agentEnv" [@@js]
+external review : string -> result[string, string] = "agentReview" [@@js]
 external read : string -> result[string, string] = "agentRead" [@@js]
 external write : string -> string -> string -> result[string, string] = "agentWrite" [@@js]
 external entries : string -> result[string, string] = "agentList" [@@js]
@@ -76,6 +77,7 @@ let tool name args =
      | "" -> Error "Missing query"
      | q -> search (fallback path ".") q)
   | "read" -> read path
+  | "diff" | "status" -> review name
   | "edit" ->
     let fresh =
       match field args "new" with
@@ -109,7 +111,7 @@ let command prompt name arg =
     | Error e -> fail e
   in
   match name with
-  | "list" | "read" | "search" | "edit" ->
+  | "diff" | "status" | "list" | "read" | "search" | "edit" ->
     (match S.starts_with "{" arg with
      | true -> run (parse arg)
      | false ->
@@ -138,6 +140,8 @@ let schemas anthropic =
         ("function", J.Object (L.append fields [("parameters", params)]))]
   in
   let basic = [
+    schema "diff" "Show tracked changes against HEAD at the workspace root" [] [];
+    schema "status" "Show short Git working tree status" [] [];
     schema "list" "List a workspace directory" ["path"] [];
     schema "read" "Read a workspace text file" ["path"] ["path"];
     schema "search" "Find literal text recursively" ["query"; "path"] ["query"]] in

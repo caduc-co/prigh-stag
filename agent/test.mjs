@@ -34,7 +34,7 @@ const server = createServer(async (req, res) => {
   for await (const chunk of req) body += chunk
   const {messages, tools, model, system} = JSON.parse(body)
   assert.equal(model, 'test')
-  assert.equal(tools.length, 3)
+  assert.equal(tools.length, 5)
   const anthropic = req.url === '/v1/messages'
   if (anthropic) {
     assert.equal(system, 'instructions')

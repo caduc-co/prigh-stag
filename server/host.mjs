@@ -52,6 +52,7 @@ export function serve(handle) {
     const reply = (status, mime, data) => {
       res.writeHead(Number(status), {
         'Content-Type': mime + '; charset=utf-8',
+        'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
         'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'
       })
       res.end(bytes(data))
