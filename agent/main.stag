@@ -38,7 +38,15 @@ let fallback s default_value =
   | "" -> default_value
   | _ -> s
 
-let editing = S.equal (env "PRIGH_ALLOW_EDIT") "1"
+let mode =
+  match env "PRIGH_MODE" with
+  | "" -> (match env "PRIGH_ALLOW_EDIT" with | "1" -> "auto-edit" | _ -> "plan")
+  | "plan" -> "plan"
+  | "chat" -> "chat"
+  | "auto-edit" -> "auto-edit"
+  | _ -> fail "PRIGH_MODE must be plan, chat or auto-edit"
+
+let editing = S.equal mode "auto-edit"
 
 let edit path old replacement =
   match (editing, old, replacement) with
@@ -176,7 +184,17 @@ let endpoint base suffix =
     | true -> S.append base suffix
     | false -> S.concat "" [base; "/v1"; suffix]
 
-let online history =
+let online input_history =
+  let history =
+    match mode with
+    | "chat" -> input_history
+    | _ ->
+      match read "AGENTS.md" with
+      | Ok guidance ->
+        let note = S.append "Workspace AGENTS.md:\n" guidance in
+        L.append [message "system" (J.Text note)] input_history
+      | Error _ -> input_history
+  in
   let anthropic =
     match S.lowercase (env "PRIGH_PROVIDER") with
     | "anthropic" -> true
@@ -211,7 +229,12 @@ let online history =
     | true, "" -> [("max_tokens", J.Number "4096")]
     | true, _ -> [("max_tokens", J.Number "4096"); ("system", J.Text instructions)]
   in
-  let fixed = L.append extra [("model", J.Text model); ("tools", schemas anthropic)] in
+  let options =
+    match mode with
+    | "chat" -> extra
+    | _ -> L.append extra [("tools", schemas anthropic)]
+  in
+  let fixed = L.append options [("model", J.Text model)] in
   let loop messages budget =
     let body = J.to_string (J.Object (L.append fixed [("messages", J.Array messages)])) in
     let continue assistant calls =
@@ -245,7 +268,7 @@ let online history =
     post url headers body receive
   in
   let conversation = L.filter (fun m -> Bool.not (system m)) history in
-  loop (choose conversation history) 12
+  loop (choose conversation history) (match mode with | "chat" -> 0 | _ -> 12)
 
 let validate m =
   match get m "role", field m "content" with
@@ -259,7 +282,10 @@ let run line =
   | None -> fail "Empty conversation"
   | Some latest ->
     match get latest "role", env "PRIGH_FAUX" with
-    | "user", "1" -> faux (get latest "content")
+    | "user", "1" ->
+      (match mode with
+       | "chat" -> print_endline (S.append "Faux: " (get latest "content"))
+       | _ -> faux (get latest "content"))
     | "user", _ -> online history
     | _ -> fail "Expected a final user message"
 

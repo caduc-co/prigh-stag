@@ -64,6 +64,8 @@ try {
   assert.match(await run('list'), /file/)
   assert.equal(await run('search old'), 'file:1:old 🌏')
   assert.equal(await run('read file'), 'old 🌏')
+  assert.equal(await run('read file', {PRIGH_MODE:'chat'}), 'Faux: read file')
+  await run('edit file old new', {PRIGH_MODE:'plan', PRIGH_ALLOW_EDIT:'1'}, true)
   const edit = {PRIGH_ALLOW_EDIT:'1'}
   for (const cmd of ['read ../agent.mjs', 'read /etc/passwd', 'read escape/agent.mjs', 'edit multiple aa b'])
     await run(cmd, edit, true)

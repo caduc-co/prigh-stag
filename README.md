@@ -4,7 +4,7 @@ A partial rewrite of Prigh for Linux using [Stag 2](https://github.com/evan-a-w/
 
 ## Build and run
 
-Use Git, GNU Make and Node.js 24. For Nix, enter `nix shell nixpkgs#nodejs_24 nixpkgs#gnumake` first.
+Use Git, GNU Make, curl and Node.js 24. For Nix, enter `nix shell nixpkgs#nodejs_24 nixpkgs#gnumake nixpkgs#curl` first.
 
 ```sh
 git clone --recurse-submodules https://github.com/caduc-co/prigh-stag.git
@@ -22,7 +22,7 @@ Run `./prigh` for an interactive terminal conversation or pass a prompt for one 
 
 Set OPENAI_API_KEY for OpenAI, or PRIGH_PROVIDER=anthropic and ANTHROPIC_API_KEY for Anthropic. PRIGH_PROVIDER selects `openai` or `anthropic`. PRIGH_MODEL overrides the model. OPENAI_BASE_URL and ANTHROPIC_BASE_URL accept API roots including the version segment. Use `-faux` for offline testing. Try `list`, `read README.md` or `search example` in faux mode.
 
-The workspace defaults to the calling directory. Use `-cwd DIR` to select another. Workspace tools rely on Linux /proc. Read access can send file contents to the chosen provider. Choose a trusted workspace without secrets. Editing is opt-in via PRIGH_ALLOW_EDIT=1 and can replace a unique string in an existing file without further confirmation.
+The workspace defaults to the calling directory. Use `-cwd DIR` to select another. Read access can send file contents to the chosen provider. Choose a trusted workspace without secrets. PRIGH_MODE selects `plan` (read-only, default), `chat` (no workspace tools) or `auto-edit` (replace a unique string in an existing file without confirmation). PRIGH_ALLOW_EDIT=1 selects auto-edit when PRIGH_MODE is unset. Except in chat mode, online requests include the workspace’s root AGENTS.md if readable. Only enable edits in a trusted checkout. The file checks do not isolate the agent from concurrent filesystem changes.
 
 ## Verification and scope
 

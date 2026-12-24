@@ -12,6 +12,7 @@ for (const provider of ['openai', 'anthropic']) {
   test(provider + ' reads a workspace file and returns the final response', async t => {
     const workspace = mkdtempSync(join(tmpdir(), 'prigh-provider-'))
     writeFileSync(join(workspace, 'example.txt'), 'sample λ')
+    writeFileSync(join(workspace, 'AGENTS.md'), 'Use Australian English')
     const requests = []
     const anthropic = provider === 'anthropic'
     const mock = createServer(async (req, res) => {
@@ -49,6 +50,8 @@ for (const provider of ['openai', 'anthropic']) {
     assert.equal(stdout.trim(), 'Done')
     assert.equal(requests.length, 2)
     assert.equal(requests[0].url, anthropic ? '/v1/messages' : '/v1/chat/completions')
+    const first = requests[0].body
+    assert.match(anthropic ? first.system : first.messages[0].content, /Use Australian English/)
     const last = requests[1].body.messages.at(-1)
     assert.equal(anthropic ? last.content[0].content : last.content, 'sample λ')
   })
