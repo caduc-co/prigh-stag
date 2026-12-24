@@ -1,0 +1,45 @@
+module J = Serialization.Json
+module L = Core.List
+
+external run_agent : string -> string = "runAgent" [@@js]
+external display : string -> unit = "displayReply" [@@js]
+external review : string -> unit = "review" [@@js]
+
+let message role content =
+  J.Object [("role", J.Text role); ("content", J.Text content)]
+
+let send history line =
+  let pending = L.append [message "user" line] history in
+  let reply = run_agent (J.to_string (J.Array (L.rev pending))) in
+  match reply with
+  | "" -> None
+  | _ ->
+    display reply;
+    Some (L.append [message "assistant" reply] pending)
+
+let prompt history =
+  print_string "you › ";
+  match read_line () with
+  | None -> ()
+  | Some "/quit" -> ()
+  | Some "/diff" -> review "diff"; prompt history
+  | Some "/status" -> review "status"; prompt history
+  | Some "/log" -> review "log"; prompt history
+  | Some "/new" -> prompt []
+  | Some "" -> prompt history
+  | Some line ->
+    match send history line with
+    | Some next -> prompt next
+    | None ->
+      prerr_endline "Turn failed. Previous history retained.";
+      prompt history
+
+let _ =
+  match argv () with
+  | [] ->
+    print_endline "Prigh   /diff   /status   /log   /new   /quit";
+    prompt []
+  | args ->
+    match send [] (Core.String.concat " " args) with
+    | Some _ -> ()
+    | None -> exit 1
