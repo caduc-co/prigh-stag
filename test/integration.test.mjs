@@ -69,6 +69,16 @@ test('web chat survives a restart and supports deletion', {timeout: 30000}, asyn
   await stop()
   await start()
   assert.deepEqual(await api(path), session)
+  const command = (...args) => {
+    const p = spawnSync('./prigh', args, {
+      env: {...env, PORT: new URL(base).port}, encoding: 'utf8', timeout: 15000
+    })
+    assert.equal(p.status, 0, p.stderr)
+    return p.stdout
+  }
+  assert.ok(command('--sessions').includes(id))
+  assert.ok(command('--session', id, 'follow up').includes('Faux: follow up'))
+  assert.equal((await api(path)).messages.length, 4)
   await api(path, 'DELETE')
   assert.deepEqual(await api(''), [])
 })

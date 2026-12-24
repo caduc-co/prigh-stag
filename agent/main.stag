@@ -1,0 +1,266 @@
+module J = Serialization.Json
+module S = Core.String
+module L = Core.List
+
+external start : (string -> unit) -> unit = "agentStart" [@@js]
+external post : string -> string -> string -> (string -> unit) -> unit = "agentPost" [@@js]
+external env : string -> string = "agentEnv" [@@js]
+external read : string -> result[string, string] = "agentRead" [@@js]
+external write : string -> string -> string -> result[string, string] = "agentWrite" [@@js]
+external entries : string -> result[string, string] = "agentList" [@@js]
+external search : string -> string -> result[string, string] = "agentSearch" [@@js]
+external index : string -> string -> int -> int = "agentIndex" [@@js]
+
+let fail msg =
+  prerr_endline msg;
+  exit 1
+
+let parse s =
+  match J.parse s with
+  | Ok v -> v
+  | Error e -> fail (S.append "Invalid JSON: " e.message)
+
+let field obj key =
+  match obj with
+  | J.Object fields ->
+    (match L.assoc S.equal key fields with
+     | Some v -> v
+     | None -> J.Null)
+  | _ -> J.Null
+
+let get obj key =
+  match field obj key with
+  | J.Text s -> s
+  | _ -> ""
+
+let fallback s default_value =
+  match s with
+  | "" -> default_value
+  | _ -> s
+
+let editing = S.equal (env "PRIGH_ALLOW_EDIT") "1"
+
+let edit path old replacement =
+  match (editing, old, replacement) with
+  | false, _, _ -> Error "Editing disabled (set PRIGH_ALLOW_EDIT=1)"
+  | true, "", _ -> Error "Missing old text"
+  | true, _, J.Text fresh ->
+    (match read path with
+     | Error e -> Error e
+     | Ok data ->
+       let pos = index data old 0 in
+       match Int.lt pos 0 with
+       | true -> Error "Text not found"
+       | false ->
+         match Int.lt (index data old (Int.add pos 1)) 0 with
+         | false -> Error "Text is not unique"
+         | true ->
+           let rest = S.drop_prefix data (Int.add pos (S.length old)) in
+           write path data (S.concat "" [S.prefix data pos; fresh; rest]))
+  | _ -> Error "Missing new text"
+
+let tool name args =
+  let path = get args "path" in
+  match name with
+  | "list" -> entries (fallback path ".")
+  | "search" ->
+    (match get args "query" with
+     | "" -> Error "Missing query"
+     | q -> search (fallback path ".") q)
+  | "read" -> read path
+  | "edit" ->
+    let fresh =
+      match field args "new" with
+      | J.Null -> field args "new_text"
+      | v -> v
+    in
+    edit path (fallback (get args "old") (get args "old_text")) fresh
+  | _ -> Error "Unknown tool"
+
+let split s =
+  match S.index s ' ' with
+  | None -> (s, "")
+  | Some i -> (S.prefix s i, S.strip (S.drop_prefix s (Int.add i 1)))
+
+let edit_args arg =
+  match split arg with
+  | path, rest ->
+    let parts =
+      match S.split_on_string " => " rest with
+      | [a; b] -> (a, b)
+      | _ -> split rest
+    in
+    match parts with
+    | _, "" -> fail "Expected edit path old => new"
+    | old, fresh -> J.Object [("path", J.Text path); ("old", J.Text old); ("new", J.Text fresh)]
+
+let command prompt name arg =
+  let run args =
+    match tool name args with
+    | Ok value -> print_endline value
+    | Error e -> fail e
+  in
+  match name with
+  | "list" | "read" | "search" | "edit" ->
+    (match S.starts_with "{" arg with
+     | true -> run (parse arg)
+     | false ->
+       match name with
+       | "search" -> run (J.Object [("query", J.Text arg)])
+       | "edit" -> run (edit_args arg)
+       | _ -> run (J.Object [("path", J.Text arg)]))
+  | _ -> print_endline (S.append "Faux: " prompt)
+
+let faux prompt =
+  match split prompt with
+  | name, arg -> command prompt name arg
+
+let message role content = J.Object [("role", J.Text role); ("content", content)]
+
+let schemas anthropic =
+  let schema name desc keys required =
+    let prop key = (key, J.Object [("type", J.Text "string")]) in
+    let params = J.Object [
+      ("type", J.Text "object"); ("properties", J.Object (L.map prop keys));
+      ("required", J.Array (L.map (fun k -> J.Text k) required))] in
+    let fields = [("name", J.Text name); ("description", J.Text desc)] in
+    match anthropic with
+    | true -> J.Object (L.append fields [("input_schema", params)])
+    | false -> J.Object [("type", J.Text "function");
+        ("function", J.Object (L.append fields [("parameters", params)]))]
+  in
+  let basic = [
+    schema "list" "List a workspace directory" ["path"] [];
+    schema "read" "Read a workspace text file" ["path"] ["path"];
+    schema "search" "Find literal text recursively" ["query"; "path"] ["query"]] in
+  match editing with
+  | false -> J.Array basic
+  | true ->
+    let keys = ["path"; "old"; "new"] in
+    J.Array (L.append basic [schema "edit" "Replace unique old text with new text" keys keys])
+
+let result_text name args =
+  match tool name args with
+  | Error e -> J.Text (S.append "Error: " e)
+  | Ok s -> J.Text s
+
+let execute anthropic call =
+  let id = get call "id" in
+  match id with
+  | "" -> fail "Missing tool id"
+  | _ ->
+    match anthropic with
+    | true -> J.Object [("type", J.Text "tool_result"); ("tool_use_id", J.Text id);
+        ("content", result_text (get call "name") (field call "input"))]
+    | false ->
+      let fn = field call "function" in
+      let args = parse (get fn "arguments") in
+      J.Object [("role", J.Text "tool"); ("tool_call_id", J.Text id);
+        ("content", result_text (get fn "name") args)]
+
+let array v =
+  match v with
+  | J.Array xs -> xs
+  | _ -> fail "Expected a JSON array"
+
+let answer s =
+  match s with
+  | "" -> fail "Missing provider response text"
+  | _ -> print_endline s
+
+let endpoint base suffix =
+  match S.ends_with "/" base with
+  | true -> endpoint (S.drop_suffix base 1) suffix
+  | false ->
+    match S.ends_with "/v1" base with
+    | true -> S.append base suffix
+    | false -> S.concat "" [base; "/v1"; suffix]
+
+let online history =
+  let anthropic =
+    match S.lowercase (env "PRIGH_PROVIDER") with
+    | "anthropic" -> true
+    | "" | "openai" | "openai-compatible" -> false
+    | _ -> fail "Unknown PRIGH_PROVIDER"
+  in
+  let choose a b =
+    match anthropic with
+    | true -> a
+    | false -> b
+  in
+  let key_name = choose "ANTHROPIC_API_KEY" "OPENAI_API_KEY" in
+  let key = env key_name in
+  let base = env (choose "ANTHROPIC_BASE_URL" "OPENAI_BASE_URL") in
+  let url = endpoint (fallback base (choose "https://api.anthropic.com" "https://api.openai.com"))
+    (choose "/messages" "/chat/completions") in
+  let auth =
+    match key, base, anthropic with
+    | "", "", _ | "", _, true -> fail (S.append "Missing " key_name)
+    | "", _, false -> []
+    | _, _, true -> [("x-api-key", J.Text key); ("anthropic-version", J.Text "2023-06-01")]
+    | _, _, false -> [("authorization", J.Text (S.append "Bearer " key))]
+  in
+  let headers = J.to_string (J.Object (L.append auth [("content-type", J.Text "application/json")])) in
+  let model = fallback (env "PRIGH_MODEL") (choose "claude-sonnet-4-6" "gpt-4o-mini") in
+  let system m = S.equal (get m "role") "system" in
+  let systems = L.filter system history in
+  let instructions = S.concat "\n" (L.map (fun m -> get m "content") systems) in
+  let extra =
+    match anthropic, instructions with
+    | false, _ -> []
+    | true, "" -> [("max_tokens", J.Number "4096")]
+    | true, _ -> [("max_tokens", J.Number "4096"); ("system", J.Text instructions)]
+  in
+  let fixed = L.append extra [("model", J.Text model); ("tools", schemas anthropic)] in
+  let loop messages budget =
+    let body = J.to_string (J.Object (L.append fixed [("messages", J.Array messages)])) in
+    let continue assistant calls =
+      let left = Int.sub budget (L.length calls) in
+      match Int.lt left 0 with
+      | true -> fail "Tool limit exceeded"
+      | false ->
+        let results = L.map (execute anthropic) calls in
+        let replies = choose [message "user" (J.Array results)] results in
+        loop (L.append messages (L.append [assistant] replies)) left
+    in
+    let receive raw =
+      let response = parse raw in
+      match anthropic with
+      | true ->
+        let content = field response "content" in
+        let blocks = array content in
+        let calls = L.filter (fun b -> S.equal (get b "type") "tool_use") blocks in
+        (match calls with
+         | [] -> answer (S.concat "" (L.map (fun b -> get b "text") blocks))
+         | _ -> continue (message "assistant" content) calls)
+      | false ->
+        match array (field response "choices") with
+        | [] -> fail "Missing provider choice"
+        | Cons *(choice, _) ->
+          let assistant = field choice "message" in
+          match field assistant "tool_calls" with
+          | J.Null | J.Array [] -> answer (get assistant "content")
+          | v -> continue assistant (array v)
+    in
+    post url headers body receive
+  in
+  let conversation = L.filter (fun m -> Bool.not (system m)) history in
+  loop (choose conversation history) 12
+
+let validate m =
+  match get m "role", field m "content" with
+  | "user", J.Text _ | "assistant", J.Text _ | "system", J.Text _ -> ()
+  | _ -> fail "Invalid message"
+
+let run line =
+  let history = array (parse line) in
+  L.iter validate history;
+  match L.last history with
+  | None -> fail "Empty conversation"
+  | Some latest ->
+    match get latest "role", env "PRIGH_FAUX" with
+    | "user", "1" -> faux (get latest "content")
+    | "user", _ -> online history
+    | _ -> fail "Expected a final user message"
+
+let main = start run

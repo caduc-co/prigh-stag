@@ -1,0 +1,121 @@
+module J = Serialization.Json
+module S = Core.String
+module L = Core.List
+
+type request = {
+  verb : string; path : string; body : string; port : string;
+  host : string; origin : string; token : string;
+  reply : int -> string -> string -> unit
+}
+
+external serve : (request -> unit) -> unit = "serve" [@@js]
+external asset : string -> string = "asset" [@@js]
+external new_id : unit -> string = "newId" [@@js]
+external load : (string -> string -> unit) -> unit = "loadSessions" [@@js]
+external save : string -> string -> bool = "saveSession" [@@js]
+external remove : string -> unit = "removeSession" [@@js]
+external agent : string -> (bool -> string -> unit) -> unit = "runAgent" [@@js]
+
+type session = {id : string; messages : list[J.t]; busy : bool}
+
+let message role content =
+  J.Object [("role", J.Text role); ("content", J.Text content)]
+
+let title s =
+  match L.hd s.messages with
+  | Some (J.Object fields) ->
+    (match L.assoc S.equal "content" fields with
+     | Some (J.Text text) -> S.strip text
+     | _ -> "New session")
+  | _ -> "New session"
+
+let fields s = [("id", J.Text s.id); ("title", J.Text (title s))]
+let summary s = J.Object (fields s)
+let detail s =
+  J.Object (L.append (fields s)
+    [("messages", J.Array s.messages); ("busy", J.Bool s.busy)])
+
+let json r status value = r.reply status "application/json" (J.to_string value)
+let error r status msg = json r status (J.Object [("error", J.Text msg)])
+
+let main =
+  let sessions = Ptr.make [] in
+  let drop_session id =
+    sessions.* <- L.filter (fun s -> match S.equal s.id id with true -> false | false -> true) sessions.*
+  in
+  let put s =
+    drop_session s.id;
+    sessions.* <- L.append [s] sessions.*
+  in
+  let persist r s status value =
+    match save s.id (J.to_string (J.Array s.messages)) with
+    | false -> error r 500 "Could not save session"
+    | true ->
+      put s;
+      json r status value
+  in
+  load (fun id data ->
+    match J.parse data with
+    | Ok (J.Array messages) -> put {id = id; messages = messages; busy = false}
+    | _ -> prerr_endline (S.append "Invalid session " id));
+  let send r s content =
+    let messages = L.append s.messages [message "user" content] in
+    let pending = {id = s.id; messages = messages; busy = true} in
+    put pending;
+    agent (J.to_string (J.Array messages)) (fun ok output ->
+      put s;
+      match ok with
+      | false -> error r 502 "Agent failed"
+      | true ->
+        let history = L.append messages [message "assistant" output] in
+        let updated = {id = s.id; messages = history; busy = false} in
+        persist r updated 200 (detail updated))
+  in
+  let route r =
+    let missing (_ : unit) = error r 404 "Not found" in
+    let existing id action =
+      match L.find (fun s -> S.equal id s.id) sessions.* with
+      | None -> missing ()
+      | Some s ->
+        (match r.verb, s.busy with
+         | "GET", _ -> action s
+         | _, true -> error r 409 "Session is busy"
+         | _, false -> action s)
+    in
+    match r.verb, S.split_on_char '/' r.path with
+    | "GET", [""; ""] -> r.reply 200 "text/html" (asset "index.html")
+    | "GET", [""; "index.html"] -> r.reply 200 "text/html" (asset "index.html")
+    | "GET", [""; "style.css"] -> r.reply 200 "text/css" (asset "style.css")
+    | "GET", [""; "web.mjs"] -> r.reply 200 "text/javascript" (asset "web.mjs")
+    | "GET", [""; "api"; "sessions"] ->
+      json r 200 (J.Array (L.map summary sessions.*))
+    | "POST", [""; "api"; "sessions"] ->
+      (match J.parse r.body with
+       | Ok (J.Object []) ->
+         let s = {id = new_id (); messages = []; busy = false} in
+         persist r s 201 (summary s)
+       | _ -> error r 400 "Expected an empty object")
+    | "GET", [""; "api"; "sessions"; id] ->
+      existing id (fun s -> json r 200 (detail s))
+    | "DELETE", [""; "api"; "sessions"; id] ->
+      existing id (fun s ->
+        remove s.id;
+        drop_session s.id;
+        json r 200 (J.Object []))
+    | "POST", [""; "api"; "sessions"; id; "messages"] ->
+      existing id (fun s ->
+        match J.parse r.body with
+        | Ok (J.Object [("content", J.Text text)]) ->
+          (match S.is_empty (S.strip text) with
+           | true -> error r 400 "Empty message"
+           | false -> send r s text)
+        | _ -> error r 400 "Expected string content")
+    | _ -> missing ()
+  in
+  serve (fun r ->
+    let hosts = [S.append "127.0.0.1:" r.port; S.append "localhost:" r.port] in
+    let origin = L.mem S.equal r.origin [""; S.append "http://" r.host] in
+    match L.mem S.equal r.host hosts, origin, r.verb, r.token with
+    | true, true, "GET", _ -> route r
+    | true, true, _, "1" -> route r
+    | _ -> error r 403 "Forbidden")

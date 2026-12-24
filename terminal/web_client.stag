@@ -1,0 +1,70 @@
+module J = Serialization.Json
+module L = Core.List
+module S = Core.String
+
+external http : string -> string -> string = "http" [@@js]
+external display : string -> unit = "displayReply" [@@js]
+
+let field row key =
+  match row with
+  | J.Object fields ->
+    (match L.assoc S.equal key fields with
+     | Some value -> value
+     | None -> J.Null)
+  | _ -> J.Null
+
+let text row key =
+  match field row key with
+  | J.Text value -> value
+  | _ -> ""
+
+let request path body =
+  match J.parse (http path body) with
+  | Ok value -> value
+  | Error _ -> J.Null
+
+let list_sessions (_ : unit) =
+  match request "" "" with
+  | J.Array rows ->
+    L.iter (fun s -> display (S.concat "  " [text s "id"; text s "title"])) rows
+  | _ -> prerr_endline "Cannot list web sessions"; exit 1
+
+let show row = display (S.concat ": " [text row "role"; text row "content"])
+
+let send path line =
+  let body = J.to_string (J.Object [("content", J.Text line)]) in
+  let result = request (S.append path "/messages") body in
+  match field result "messages" with
+  | J.Array messages ->
+    (match L.hd (L.rev messages) with
+     | Some last -> show last; true
+     | None -> false)
+  | _ -> display (S.append "Send failed. " (text result "error")); false
+
+let prompt path =
+  print_string "web › ";
+  match read_line () with
+  | None -> ()
+  | Some "/quit" -> ()
+  | Some "" -> prompt path
+  | Some line ->
+    let _ = send path line in
+    prompt path
+
+let connect requested args =
+  let id =
+    match requested with
+    | "new" -> text (request "" "{}") "id"
+    | _ -> requested
+  in
+  let path = S.append "/" id in
+  match field (request path "") "messages" with
+  | J.Array messages ->
+    display (S.append "Web session " id);
+    (match args with
+     | [] -> L.iter show messages; prompt path
+     | _ ->
+       match send path (S.concat " " args) with
+       | true -> ()
+       | false -> exit 1)
+  | _ -> prerr_endline "Cannot open web session"; exit 1

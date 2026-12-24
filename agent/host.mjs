@@ -1,0 +1,101 @@
+import * as fs from 'node:fs'
+import path from 'node:path'
+import { createInterface } from 'node:readline'
+
+// Stag strings carry UTF-8 bytes in Latin-1 code units.
+const bytes = s => Buffer.from(s).toString('latin1')
+const text = s => Buffer.from(s, 'latin1').toString()
+export const agentEnv = key => bytes(process.env[text(key)] || '')
+
+export async function agentStart(run) {
+  for await (const line of createInterface({input: process.stdin})) {
+    process.stdin.pause()
+    run(bytes(line))
+    return
+  }
+  console.error('Missing input')
+  process.exitCode = 1
+}
+
+export async function agentPost(url, headers, body, receive) {
+  try {
+    const res = await fetch(text(url), {
+      method: 'POST', headers: JSON.parse(text(headers)), body: text(body),
+      redirect: 'error', signal: AbortSignal.timeout(90000)
+    })
+    if (!res.ok) throw Error('HTTP ' + res.status)
+    receive(bytes(await res.text()))
+  } catch (err) {
+    console.error(err.message)
+    process.exitCode = 1
+  }
+}
+
+function resolveSafe(name) {
+  if (path.isAbsolute(name) || name.split('/').includes('..'))
+    throw Error('Expected a workspace-relative path')
+  let file = fs.realpathSync(process.env.PRIGH_WORKSPACE || '.')
+  for (const part of name.split('/')) {
+    if (!part || part === '.') continue
+    file = path.join(file, part)
+    if (fs.lstatSync(file).isSymbolicLink()) throw Error('Symlink refused')
+  }
+  return file
+}
+
+function read(file) {
+  const stat = fs.lstatSync(file)
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024)
+    throw Error('Expected a regular file with one link up to 1 MiB')
+  return new TextDecoder('utf8', {fatal:true, ignoreBOM:true}).decode(fs.readFileSync(file))
+}
+
+function attempt(fn) {
+  try { return {$tag:'Ok', _0:bytes(fn())} }
+  catch (e) { return {$tag:'Error', _0:bytes(e.message)} }
+}
+
+export const agentRead = name => attempt(() => read(resolveSafe(text(name))))
+export const agentWrite = (name, original, data) => attempt(() => {
+  const file = resolveSafe(text(name))
+  if (bytes(read(file)) !== original) throw Error('File changed since read')
+  if (data.length > 1024 * 1024) throw Error('Edited file exceeds 1 MiB')
+  fs.writeFileSync(file, Buffer.from(data, 'latin1'), {flag: fs.constants.O_WRONLY | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW})
+  return 'Edited ' + text(name)
+})
+
+export const agentIndex = (s, sub, start) => BigInt(s.indexOf(sub, Number(start)))
+
+export const agentList = name => attempt(() =>
+  fs.readdirSync(resolveSafe(text(name)), {withFileTypes:true})
+    .map(e => e.name + (e.isDirectory() ? '/' : '')).sort().slice(0, 500).join('\n'))
+
+export const agentSearch = (name, pattern) => attempt(() => {
+  const root = resolveSafe(text(name))
+  const query = text(pattern)
+  const hits = []
+  let remaining = 2000
+  function walk(file, depth) {
+    const stat = fs.lstatSync(file)
+    if (stat.isDirectory()) {
+      if (depth >= 24) return
+      for (const entry of fs.readdirSync(file)) {
+        if (--remaining < 0 || hits.length >= 100) break
+        if (entry !== '.git' && entry !== 'node_modules') walk(path.join(file, entry), depth + 1)
+      }
+    } else if (stat.isFile()) {
+      let data
+      try { data = read(file) } catch { return }
+      const relative = path.relative(resolveSafe('.'), file)
+      let n = 0
+      for (const line of data.split('\n')) {
+        n++
+        if (line.includes(query)) hits.push(relative + ':' + n + ':' + line.slice(0, 400))
+        if (hits.length >= 100) break
+      }
+    }
+  }
+  walk(root, 0)
+  if (remaining < 0 || hits.length >= 100) hits.push('[search limit reached]')
+  return hits.join('\n')
+})

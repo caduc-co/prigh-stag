@@ -1,0 +1,1 @@
+(executable (name server) (libraries serialization) (js_externals host.mjs))

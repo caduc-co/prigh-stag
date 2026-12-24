@@ -16,4 +16,4 @@ web: compiler
 	cp web/index.html web/style.css dist/
 
 test: all
-	node --test test/*.test.mjs acp/test.mjs review/test.mjs
+	node --test test/*.test.mjs acp/test.mjs review/test.mjs server/test.mjs agent/test.mjs

@@ -39,6 +39,9 @@ let _ =
   | [] ->
     print_endline "Prigh   /diff   /status   /log   /new   /quit";
     prompt []
+  | ["--sessions"] -> Web_client.list_sessions ()
+  | ["--session"] -> prerr_endline "Expected session ID or new"; exit 1
+  | Cons * ("--session", Cons * (id, args)) -> Web_client.connect id args
   | args ->
     match send [] (Core.String.concat " " args) with
     | Some _ -> ()
