@@ -1,0 +1,131 @@
+module J = Serialization.Json
+module Map = Core.Map
+
+external listen : (string -> unit) -> unit = "listen" [@@js]
+external send : string -> unit = "send" [@@js]
+external cancel : string -> unit = "cancel" [@@js]
+external run : string -> string -> string -> (result[string, string] -> unit) -> unit = "run" [@@js]
+
+let field key value =
+  let find fields =
+    match fields with
+    | [] -> None
+    | Cons * ((name, x), rest) ->
+      match String.equal name key with
+      | true -> Some x
+      | false -> find rest
+  in
+  match value with
+  | J.Object fields -> find fields
+  | _ -> None
+
+let cons x xs = Cons (Box.make (x, xs))
+
+let emit fields =
+  send (J.to_string (J.Object (cons ("jsonrpc", J.Text "2.0") fields)))
+
+let reply id result = emit [("id", id); ("result", J.Object result)]
+let error id code message =
+  emit [("id", id); ("error", J.Object [("code", J.Number code); ("message", J.Text message)])]
+
+let stop id reason = reply id [("stopReason", J.Text reason)]
+let message role content = J.Object [("role", J.Text role); ("content", J.Text content)]
+
+let update key text =
+  let content = J.Object [("type", J.Text "text"); ("text", J.Text text)] in
+  let chunk = J.Object [("sessionUpdate", J.Text "agent_message_chunk"); ("content", content)] in
+  emit [("method", J.Text "session/update");
+        ("params", J.Object [("sessionId", J.Text key); ("update", chunk)])]
+
+type session = {cwd : string; history : list[J.t]; active : option[J.t]}
+let sessions = Ptr.make Map.empty
+let counter = Ptr.make 0
+let save key (s : session) = sessions.* <- Map.add String.compare sessions.* key s
+
+let create id cwd =
+  counter.* <- Int.add counter.* 1;
+  let key = Int.to_string counter.* in
+  save key {cwd = cwd; history = []; active = None};
+  reply id [("sessionId", J.Text key)]
+
+let prompt id key s blocks =
+  let text block =
+    match field "type" block, field "text" block with
+    | Some (J.Text "text"), Some (J.Text x) -> Some x
+    | _ -> None
+  in
+  match s.active, Core.List.filter_map text blocks with
+  | Some _, _ -> error id "-32000" "Session busy"
+  | None, [] -> error id "-32602" "Expected a text prompt"
+  | None, parts ->
+    let history = cons (message "user" (String.concat "\n" parts)) s.history in
+    save key {cwd = s.cwd; history = s.history; active = Some id};
+    run key s.cwd (J.to_string (J.Array (Core.List.rev history)))
+      (fun result ->
+         match result with
+         | Error reason ->
+           save key s;
+           error id "-32603" reason
+         | Ok answer ->
+           save key {cwd = s.cwd; history = cons (message "assistant" answer) history; active = None};
+           update key answer;
+           stop id "end_turn")
+
+let with_session params action missing =
+  match field "sessionId" params with
+  | Some (J.Text key) ->
+    (match Map.find String.compare sessions.* key with
+     | Some s -> action key s
+     | None -> missing ())
+  | _ -> missing ()
+
+let cancel_turn key s =
+  match s.active with
+  | None -> ()
+  | Some pending ->
+    cancel key;
+    save key {cwd = s.cwd; history = s.history; active = None};
+    stop pending "cancelled"
+
+let request id method_name params =
+  let invalid (_ : unit) = error id "-32602" "Invalid session or parameters" in
+  match method_name with
+  | "initialize" ->
+    reply id [("protocolVersion", J.Number "1");
+              ("agentInfo", J.Object [("name", J.Text "prigh"); ("version", J.Text "0.1.0")]);
+              ("agentCapabilities", J.Object [("loadSession", J.Bool false)]);
+              ("authMethods", J.Array [])]
+  | "authenticate" | "ping" -> reply id []
+  | "session/new" ->
+    (match field "cwd" params with
+     | Some (J.Text cwd) -> create id cwd
+     | None -> create id ""
+     | _ -> invalid ())
+  | "session/prompt" ->
+    (match field "prompt" params with
+     | Some (J.Array blocks) -> with_session params (fun key s -> prompt id key s blocks) invalid
+     | _ -> invalid ())
+  | "session/cancel" ->
+    with_session params
+      (fun key s ->
+         cancel_turn key s;
+         reply id [])
+      invalid
+  | _ -> error id "-32601" "Method not found"
+
+let receive line =
+  match J.parse line with
+  | Error _ -> error J.Null "-32700" "Parse error"
+  | Ok msg ->
+    match field "jsonrpc" msg, field "id" msg, field "method" msg, field "params" msg with
+    | Some (J.Text "2.0"), None, Some (J.Text "session/cancel"), Some params ->
+      with_session params cancel_turn (fun _ -> ())
+    | Some (J.Text "2.0"), None, Some (J.Text _), _ -> ()
+    | Some (J.Text "2.0"), Some id, Some (J.Text name), params ->
+      (match id with
+       | J.Text _ | J.Number _ | J.Null ->
+         request id name (match params with | Some x -> x | None -> J.Null)
+       | _ -> error J.Null "-32600" "Invalid request")
+    | _ -> error J.Null "-32600" "Invalid request"
+
+let _ = listen receive
