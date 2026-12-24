@@ -43,11 +43,37 @@ let inline_text s =
     | true ->
       match S.get s i with
       | '`' -> pair "`" "code"
+      | '[' ->
+        let start = Int.succ i in
+        let seek j token =
+          match Int.ge j n with
+          | true -> None
+          | false ->
+            match at j token with true -> Some j | false -> seek (Int.succ j) token
+        in
+        let plain (_ : unit) = add "["; scan start in
+        (match seek start "](" with
+         | None -> plain ()
+         | Some stop ->
+           let url = Int.add stop 2 in
+           match seek url ")" with
+           | None -> plain ()
+           | Some finish ->
+             let href = S.sub s url (Int.sub finish url) in
+             match S.starts_with "https://" href, S.starts_with "http://" href with
+             | false, false -> plain ()
+             | _ ->
+               add (join ["<a target=\"_blank\" rel=\"noreferrer\" href=\""; escape href;
+                          "\">"; escape (S.sub s start (Int.sub stop start)); "</a>"]);
+               scan (Int.succ finish))
       | '*' ->
         (match at i "**" with
          | true -> pair "**" "strong"
          | false -> pair "*" "em")
-      | c -> add (escape (S.of_char c)); scan (Int.succ i)
+      | '&' -> add "&amp;"; scan (Int.succ i)
+      | '<' -> add "&lt;"; scan (Int.succ i)
+      | '>' -> add "&gt;"; scan (Int.succ i)
+      | c -> B.add_char b c; scan (Int.succ i)
   in scan 0; B.contents b
 
 let render raw =
