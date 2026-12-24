@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")" && pwd)"
+export PRIGH_WORKSPACE="${PRIGH_WORKSPACE:-$PWD}"
+mode=terminal
+while (($#)); do
+  case "$1" in
+    -web|--web) mode=server ;;
+    acp|--acp) mode=acp ;;
+    diff|status|log) mode=review; break ;;
+    -faux|--faux) export PRIGH_FAUX=1 ;;
+    -cwd|--cwd) PRIGH_WORKSPACE="$(cd "${2:?missing workspace}" && pwd)"; shift ;;
+    -h|--help) echo 'Usage: prigh [-faux] [-cwd DIR] [-web|acp|diff|status|log] [--] [PROMPT]'; exit ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+  shift
+done
+cd "$root"
+if [[ ! -f dist/$mode.mjs || ! -f dist/agent.mjs || ( $mode == server && ! -f dist/web.mjs ) ]]; then
+  make >&2
+fi
+exec node "dist/$mode.mjs" "$@"

@@ -1,0 +1,4 @@
+/_build/
+/_stag/
+/dist/
+/browser-tests/smoke.mjs

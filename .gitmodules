@@ -1,0 +1,6 @@
+[submodule ".compiler"]
+	path = .compiler
+	url = https://github.com/evan-a-w/stag2.git
+[submodule "stag-stdlib"]
+	path = stag-stdlib
+	url = https://github.com/evan-a-w/stag-stdlib.git
