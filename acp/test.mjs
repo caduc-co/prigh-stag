@@ -134,3 +134,79 @@ test('ACP stdio and agent subprocess contract', { timeout: 15000 }, async t => {
   child.stdin.end()
   assert.deepEqual(await once(child, 'close'), [0, null])
 })
+
+test('ACP edit permission over fd 4', { timeout: 15000 }, async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'acp-approval-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  symlinkSync(new URL('../dist/acp.mjs', import.meta.url), join(cwd, 'acp.mjs'))
+  writeFileSync(join(cwd, 'timer.mjs'), `
+    const schedule = globalThis.setTimeout
+    globalThis.setTimeout = (fn, ms) => schedule(fn, ms === 300000 ? 1500 : ms)
+  `)
+  writeFileSync(join(cwd, 'agent.mjs'), `
+    import { readFileSync, readSync, writeFileSync } from 'node:fs'
+    import assert from 'node:assert/strict'
+    assert.equal(process.env.PRIGH_APPROVAL_FD, '4')
+    assert.equal(process.env.PRIGH_INTERACTIVE, undefined)
+    const prompt = JSON.parse(readFileSync(0)).at(-1).content
+    const preview = prompt === 'large' ? '🌏'.repeat(65536) : prompt
+    const id = crypto.randomUUID()
+    writeFileSync(4, JSON.stringify({ id, preview }) + '\\n')
+    const b = Buffer.alloc(1)
+    let line = ''
+    while (readSync(4, b) && b[0] !== 10) line += b.toString()
+    const result = JSON.parse(line)
+    assert.equal(result.id, id)
+    assert.equal(typeof result.allow, 'boolean')
+    process.stdout.write(String(result.allow))
+  `)
+  const child = spawn(process.execPath, ['--import', join(cwd, 'timer.mjs'), join(cwd, 'acp.mjs')], {
+    env: { ...process.env, PRIGH_INTERACTIVE: '1', PRIGH_HOME: cwd, PRIGH_WORKSPACE: cwd },
+    stdio: ['pipe', 'pipe', 'inherit']
+  })
+  t.after(() => child.kill())
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  const read = async () => JSON.parse((await lines.next()).value)
+  const send = msg => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n')
+  send({ id: 1, method: 'session/new', params: { cwd } })
+  const { sessionId } = (await read()).result
+  async function ask(id, text = 'edit\n🌏') {
+    send({ id, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text }] } })
+    const event = await read()
+    assert.equal(event.method, 'session/update')
+    const { update } = event.params
+    assert.equal(update.sessionUpdate, 'tool_call')
+    assert.equal(update.kind, 'edit')
+    assert.equal(update.status, 'pending')
+    assert.equal(update.content[0].content.text, text === 'large' ? '🌏'.repeat(65536) : text)
+    const req = await read()
+    assert.equal(req.method, 'session/request_permission')
+    assert.equal(req.params.sessionId, sessionId)
+    assert.equal(req.params.toolCall.toolCallId, update.toolCallId)
+    assert.deepEqual(req.params.options.map(o => o.kind), ['allow_once', 'reject_once'])
+    return req
+  }
+  const selected = optionId => ({ result: { outcome: { outcome: 'selected', optionId } } })
+  const stale = await ask(2)
+  send({ method: 'session/cancel', params: { sessionId } })
+  assert.equal((await read()).params.update.status, 'failed')
+  assert.deepEqual(await read(), { jsonrpc: '2.0', id: 2, result: { stopReason: 'cancelled' } })
+  let id = 3
+  for (const response of [selected('allow_once'), selected('reject_once'), selected('unknown'),
+    { result: { outcome: { outcome: 'cancelled' } } }, { result: {} },
+    { error: { code: -32601, message: 'unsupported' } }, null]) {
+    const req = await ask(id, id === 3 ? 'large' : undefined)
+    send({ id: stale.id, ...selected('allow_once') })
+    if (response) send({ id: req.id, ...response })
+    const allow = id === 3
+    assert.deepEqual((await read()).params.update, {
+      sessionUpdate: 'tool_call_update', toolCallId: req.params.toolCall.toolCallId,
+      status: allow ? 'completed' : 'failed'
+    })
+    assert.equal((await read()).params.update.content.text, String(allow))
+    assert.deepEqual(await read(), { jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } })
+    id++
+  }
+  child.stdin.end()
+  assert.deepEqual(await once(child, 'close'), [0, null])
+})

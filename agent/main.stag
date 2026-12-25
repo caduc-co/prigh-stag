@@ -57,6 +57,32 @@ let editing =
   | "ask" | "auto-edit" -> true
   | _ -> false
 
+external proposal_id : unit -> string = "proposalId" [@@js]
+external exchange : string -> result[string, string] = "proposalExchange" [@@js]
+
+let confirm_edit file preview =
+  match env "PRIGH_APPROVAL_FD" with
+  | "4" ->
+    (match Int.gt (S.length preview) 262144 with
+     | true -> Error "Edit preview too large. Split the change into smaller edits."
+     | false ->
+       let id = proposal_id () in
+       let request = J.Object [("id", J.Text id); ("preview", J.Text preview)] in
+       match exchange (J.to_string request) with
+       | Error e -> Error e
+       | Ok raw ->
+         match J.parse raw with
+         | Error _ -> Error "Invalid edit decision"
+         | Ok obj ->
+           match S.equal id (get obj "id"), field obj "allow" with
+           | true, J.Bool true -> Ok file
+           | _ -> Error "Edit denied")
+  | _ ->
+    match prompt preview with
+    | Ok "y\n" | Ok "yes\n" | Ok "Y\n" | Ok "YES\n" -> Ok file
+    | Error e -> Error e
+    | _ -> Error "Edit denied"
+
 let approve path before old fresh rest =
   let effective =
     match Rules.policy path with
@@ -65,9 +91,9 @@ let approve path before old fresh rest =
     | "allow" | "default" -> mode
     | _ -> "deny"
   in
-  match effective, env "PRIGH_INTERACTIVE" with
-  | "deny", _ -> Error "Edit denied by path rules"
-  | "ask", "1" ->
+  match effective, env "PRIGH_INTERACTIVE", env "PRIGH_APPROVAL_FD" with
+  | "deny", _, _ -> Error "Edit denied by path rules"
+  | "ask", "1", _ | "ask", _, "4" ->
     (match target path (S.is_empty old) with
      | Error e -> Error e
      | Ok file ->
@@ -90,12 +116,9 @@ let approve path before old fresh rest =
          "\n+ Insert: "; quote fresh;
          "\n  After:  "; quote right;
          "\nApply this edit? [y/N] "] in
-       match prompt preview with
-       | Ok "y\n" | Ok "yes\n" | Ok "Y\n" | Ok "YES\n" -> Ok file
-       | Error e -> Error e
-       | _ -> Error "Edit denied")
-  | "ask", _ -> Error "Edit denied: ask requires PRIGH_INTERACTIVE=1"
-  | _, _ -> Ok ""
+       confirm_edit file preview)
+  | "ask", _, _ -> Error "Edit denied: ask requires PRIGH_INTERACTIVE=1 or an approval channel"
+  | _, _, _ -> Ok ""
 
 let edit path old replacement =
   match (editing, old, replacement) with
@@ -424,14 +447,19 @@ let online original =
         L.append [message "system" (J.Text note)] input_history
       | Error _ -> input_history
   in
-  let provider = S.lowercase (env "PRIGH_PROVIDER") in
-  let deepseek = S.equal provider "deepseek" in
-  let anthropic =
-    match provider with
-    | "anthropic" -> true
-    | "" | "openai" | "openai-compatible" | "deepseek" | "responses" -> false
-    | _ -> fail "Unknown PRIGH_PROVIDER"
+  let requested = S.lowercase (env "PRIGH_PROVIDER") in
+  let config =
+    match requested with
+    | "anthropic" -> (requested, "ANTHROPIC_API_KEY", env "ANTHROPIC_BASE_URL", [])
+    | "deepseek" -> (requested, "DEEPSEEK_API_KEY", env "DEEPSEEK_BASE_URL", [])
+    | "" | "openai" | "openai-compatible" | "responses" ->
+      (requested, "OPENAI_API_KEY", env "OPENAI_BASE_URL", [])
+    | _ -> Profiles.custom (env "PRIGH_PROVIDERS") requested
   in
+  match config with
+  | provider, key_name, base, custom_headers ->
+  let deepseek = S.equal provider "deepseek" in
+  let anthropic = S.equal provider "anthropic" in
   let choose a b =
     match anthropic with
     | true -> a
@@ -440,9 +468,7 @@ let online original =
   let compatible standard alternative =
     match deepseek with true -> alternative | false -> standard
   in
-  let key_name = choose "ANTHROPIC_API_KEY" (compatible "OPENAI_API_KEY" "DEEPSEEK_API_KEY") in
   let key = env key_name in
-  let base = env (choose "ANTHROPIC_BASE_URL" (compatible "OPENAI_BASE_URL" "DEEPSEEK_BASE_URL")) in
   let url = endpoint (fallback base (choose "https://api.anthropic.com" (compatible "https://api.openai.com" "https://api.deepseek.com")))
     (match provider with
      | "responses" -> "/responses"
@@ -454,7 +480,7 @@ let online original =
     | _, _, true -> [("x-api-key", J.Text key); ("anthropic-version", J.Text "2023-06-01")]
     | _, _, false -> [("authorization", J.Text (S.append "Bearer " key))]
   in
-  let headers = J.to_string (J.Object (L.append auth [("content-type", J.Text "application/json")])) in
+  let headers = J.to_string (J.Object (L.append (L.append custom_headers auth) [("content-type", J.Text "application/json")])) in
   let model = fallback (env "PRIGH_MODEL") (choose "claude-sonnet-4-6" (compatible "gpt-4o-mini" "deepseek-chat")) in
   let system m = S.equal (get m "role") "system" in
   let systems = L.filter system history in

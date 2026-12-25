@@ -15,10 +15,68 @@ external new_id : unit -> string = "newId" [@@js]
 external load : (string -> string -> unit) -> unit = "loadSessions" [@@js]
 external save : string -> string -> bool = "saveSession" [@@js]
 external remove : string -> unit = "removeSession" [@@js]
+type channel = {
+  propose : string -> (string -> unit) -> bool;
+  expire : unit -> unit;
+  clear : unit -> unit
+}
 type process = {cancel : unit -> unit}
-external agent : string -> string -> string -> bool -> string -> int -> (string -> unit) -> (bool -> string -> unit) -> process = "runAgent" [@@js]
+external agent : string -> string -> string -> bool -> string -> int -> (string -> unit) -> channel -> (bool -> string -> unit) -> process = "runAgent" [@@js]
 
-type running = {stop : request -> unit; partial : unit -> string}
+type proposal = {key : string; value : J.t; respond : string -> unit}
+type approvals = {
+  pipe : channel;
+  pending : unit -> list[string * J.t];
+  decide : string -> bool -> bool;
+  denied : unit -> bool
+}
+let approvals (_ : unit) =
+  let current = Ptr.make None in
+  let denied = Ptr.make false in
+  let clear (_ : unit) = current.* <- None in
+  let propose line respond =
+    match current.*, J.parse line with
+    | None, Ok (J.Object fields) ->
+      (match L.length fields, L.assoc S.equal "id" fields, L.assoc S.equal "preview" fields with
+       | 2, Some (J.Text key), Some (J.Text text) ->
+         let hex size part =
+           match Int.equal (S.length part) size with
+           | true -> S.for_all (fun c -> S.contains "0123456789abcdefABCDEF" c) part
+           | false -> false
+         in
+         (match S.split_on_char '-' key, Int.le (S.length text) 262144 with
+          | [a; b; c; d; e], true ->
+            (match hex 8 a, hex 4 b, hex 4 c, hex 4 d, hex 12 e with
+             | true, true, true, true, true ->
+               current.* <- Some {key = key; value = J.Object fields; respond = respond};
+               true
+             | _ -> false)
+          | _ -> false)
+       | _ -> false)
+    | _ -> false
+  in
+  let finish p allow =
+    denied.* <- Bool.not allow;
+    clear ();
+    p.respond (J.to_string (J.Object [("id", J.Text p.key); ("allow", J.Bool allow)]))
+  in
+  let decide key allow =
+    match current.* with
+    | None -> false
+    | Some p ->
+      (match S.equal key p.key with
+       | false -> false
+       | true -> finish p allow; true)
+  in
+  let expire (_ : unit) =
+    match current.* with None -> () | Some p -> finish p false
+  in
+  let pending (_ : unit) =
+    match current.* with None -> [] | Some p -> [("approval", p.value)]
+  in
+  {pipe = {propose = propose; expire = expire; clear = clear}; pending = pending; decide = decide; denied = (fun _ -> denied.*)}
+
+type running = {stop : request -> unit; partial : unit -> string; approval : approvals}
 type turn = Idle | Running of running
 
 (* Bound the entire preview pipe in bytes, including unfinished records. *)
@@ -165,9 +223,10 @@ let detail s =
   match s.turn with
   | Idle -> J.Object base
   | Running current ->
+    let live = L.append base (current.approval.pending ()) in
     (match current.partial () with
-     | "" -> J.Object base
-     | text -> J.Object (L.append base [("partial", J.Text text)]))
+     | "" -> J.Object live
+     | text -> J.Object (L.append live [("partial", J.Text text)]))
 
 let json r status value = r.reply status "application/json" (J.to_string value)
 let error r status msg = json r status (J.Object [("error", J.Text msg)])
@@ -219,14 +278,18 @@ let main =
     let messages = L.append s.messages [message "user" content] in
     let cancelled = Ptr.make false in
     let draft = preview () in
+    let approval = approvals () in
     let cfg = s.settings in
-    let child = agent cfg.provider cfg.model cfg.mode cfg.temporary (J.to_string (J.Array messages)) preview_limit draft.receive (fun ok output ->
+    let child = agent cfg.provider cfg.model cfg.mode cfg.temporary (J.to_string (J.Array messages)) preview_limit draft.receive approval.pipe (fun ok output ->
       match cancelled.* with
       | true -> ()
       | false ->
         put s;
         (match ok with
-         | false -> error r 502 "Agent failed"
+         | false ->
+           (match approval.denied () with
+            | true -> error r 403 "Edit denied"
+            | false -> error r 502 "Agent failed")
          | true ->
            let history = L.append messages [message "assistant" output] in
            let updated = idle s.id s.label history cfg s.pins in
@@ -239,7 +302,7 @@ let main =
       error r 409 "Turn stopped";
       json stop_request 200 (detail s)
     in
-    put {pins = s.pins; settings = cfg; id = s.id; label = s.label; messages = messages; turn = Running {stop = stop_turn; partial = draft.read}}
+    put {pins = s.pins; settings = cfg; id = s.id; label = s.label; messages = messages; turn = Running {stop = stop_turn; partial = draft.read; approval = approval}}
   in
   let route r =
     let missing (_ : unit) = error r 404 "Not found" in
@@ -327,6 +390,22 @@ let main =
           let copy = idle (new_id ()) s.label s.messages s.settings s.pins in
           persist r copy 200 (detail copy)
         | _ -> error r 400 "Expected an empty object")
+    | "POST", [""; "api"; "sessions"; id; "approval"] ->
+      lookup id (fun s ->
+        let invalid (_ : unit) = error r 400 "Expected string id and boolean allow" in
+        let stale (_ : unit) = error r 409 "Stale approval" in
+        match J.parse r.body with
+        | Ok (J.Object fields) ->
+          (match L.length fields, L.assoc S.equal "id" fields, L.assoc S.equal "allow" fields with
+           | 2, Some (J.Text key), Some (J.Bool allow) ->
+             (match s.turn with
+              | Idle -> stale ()
+              | Running current ->
+                (match current.approval.decide key allow with
+                 | true -> json r 200 (J.Object [])
+                 | false -> stale ()))
+           | _ -> invalid ())
+        | _ -> invalid ())
     | "POST", [""; "api"; "sessions"; id; "stop"] ->
       lookup id (fun s ->
         match J.parse r.body, s.turn with

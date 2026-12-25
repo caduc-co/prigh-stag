@@ -58,6 +58,12 @@
   </section>
   <footer>
     <div id="error" role="alert"></div>
+    <div id="approval" role="group" aria-labelledby="approval-title" hidden>
+      <strong id="approval-title">Allow this action?</strong>
+      <pre id="approval-preview" tabindex="0"></pre>
+      <button type="button" id="deny" data-action="deny" aria-describedby="approval-preview">Deny</button>
+      <button type="button" id="approve" data-action="approve" aria-describedby="approval-preview">Approve</button>
+    </div>
     <div class="options">
       <button id="settings" data-action="settings" aria-haspopup="dialog" aria-label="Chat settings" disabled>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 7h4m6 0h10M2 17h10m6 0h4"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>

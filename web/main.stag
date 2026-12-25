@@ -128,7 +128,51 @@ let controls (_ : unit) =
   disable "save" blocked;
   disable "send" (match S.strip (input ()) with "" -> true | _ -> (match loading () with true -> true | false -> locked))
 
+let approval = Ptr.make ""
+let deciding = Ptr.make false
+let lock_decision state =
+  deciding.* <- state;
+  disable "deny" state;
+  disable "approve" state
+
+let show_approval obj =
+  let prompt = field "approval" obj in
+  let id = match field "busy" obj, get "preview" prompt with
+    | _, "" -> ""
+    | J.Bool true, _ -> get "id" prompt
+    | _ -> ""
+  in
+  match S.equal id approval.* with
+  | true -> ()
+  | false ->
+    approval.* <- id;
+    lock_decision false;
+    label "approval-preview" (get "preview" prompt);
+    match id with
+    | "" -> hide "approval" true
+    | _ -> hide "approval" false; reveal "deny"
+
+(* Keep the original turn and its polling alive while submitting a decision. *)
+let decide allow =
+  match approval.*, deciding.* with
+  | "", _ -> ()
+  | _, true -> ()
+  | id, false ->
+    let stamp = revision.* in
+    let body = J.to_string (J.Object [("id", J.Text id); ("allow", J.Bool allow)]) in
+    lock_decision true;
+    error "";
+    request "POST" (S.append (path selected.*) "/approval") body (fun status _ ->
+      match Int.equal stamp revision.*, S.equal id approval.* with
+      | true, true ->
+        (match status with
+         | 200 -> hide "approval" true; focus ()
+         | 409 -> hide "approval" true; error "This request is no longer pending."; focus ()
+         | _ -> lock_decision false; error "Could not submit decision. Try again."; reveal "deny")
+      | _ -> ())
+
 let invalidate (_ : unit) =
+  show_approval J.Null;
   cancel_poll ();
   sending.* <- "";
   preview.* <- "";
@@ -225,7 +269,8 @@ let display raw obj =
     hide "welcome" (match history.*, busy.* with "", false -> false | _ -> true);
     controls ();
     render history.* (partial obj) fresh;
-    (match target.* with "" -> () | id -> target.* <- ""; reveal id)
+    (match target.* with "" -> () | id -> target.* <- ""; reveal id);
+    show_approval obj
 
 let reset id =
   invalidate ();
@@ -253,6 +298,7 @@ let poll (_ : unit) =
        (* Keep the optimistic turn until the POST supplies the definitive history. *)
        call "GET" (path selected.*) "" (fun _ obj ->
          done_poll ();
+         show_approval obj;
          let text = partial obj in
          match text, S.equal text preview.* with
          | "", _ -> ()
@@ -391,6 +437,8 @@ let action kind value =
   | "filter", _ ->
     query.* <- S.lowercase (S.strip value);
     (match cached.* with J.Array xs -> sessions xs | _ -> ())
+  | "deny", _ -> decide false
+  | "approve", _ -> decide true
   | "stop", _ -> (match busy.* with true -> update "stop" "{}" | false -> ())
   | "rename", false ->
     (match busy.*, S.strip (ask_title title.*) with

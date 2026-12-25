@@ -38,6 +38,11 @@ main{flex:1;min-width:0;display:flex;flex-direction:column}
 header{padding:12px 4%;border-bottom:1px solid var(--line);font-size:14px}
 header strong{flex:1}
 header button{flex:none}
+#approval{background:white;border:1px solid #dc785d;border-radius:14px;padding:12px}
+#approval-preview{max-height:25dvh;white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 0}
+#deny{background:#292737;color:white}
+#deny:hover:enabled{background:#494358}
+#approve{border:1px solid var(--line)}
 #stop{background:#a23221;color:white}
 #stop:hover{background:#852619}
 #delete{color:var(--muted)}

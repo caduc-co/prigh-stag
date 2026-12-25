@@ -1,3 +1,5 @@
+import {readFileSync} from 'node:fs'
+import {isAbsolute} from 'node:path'
 import {spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 
@@ -5,6 +7,20 @@ const text = s => Buffer.from(s, 'latin1').toString()
 const result = (ok, message) => ({
   $tag: ok ? 'Ok' : 'Error', _0: Buffer.from(message).toString('latin1')
 })
+
+export function providerProfiles(file) {
+  if (!isAbsolute(text(file))) return ''
+  try { return readFileSync(text(file), 'latin1') } catch { return '' }
+}
+
+export function validProviderUrl(raw) {
+  try {
+    const url = new URL(text(raw))
+    if (url.username || url.password || url.search || url.hash) return false
+    return url.protocol === 'https:' || (url.protocol === 'http:' &&
+      ['localhost','127.0.0.1','[::1]'].includes(url.hostname))
+  } catch { return false }
+}
 
 export function approvedShell(command) {
   // The child is an ordinary user shell. Only pass the basic process environment.

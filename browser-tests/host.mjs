@@ -68,7 +68,7 @@ async function test() {
     })
     async function startServer() {
       server = spawn('./prigh', ['-web'], {
-        env: { ...process.env, PORT: '0', PRIGH_FAUX: '1', PRIGH_HOME: home, PRIGH_WORKSPACE: home },
+        env: { ...process.env, PORT: '0', PRIGH_FAUX: '1', PRIGH_MODE: 'ask', PRIGH_HOME: home, PRIGH_WORKSPACE: home },
         stdio: ['ignore', 'pipe', 'pipe']
       })
       closed = new Promise(resolve => server.once('close', resolve))

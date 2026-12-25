@@ -40,7 +40,15 @@ Use `/bg COMMAND` to run a Bash command in the workspace, `/jobs` to list jobs, 
 
 Set OPENAI_API_KEY for OpenAI, or PRIGH_PROVIDER=anthropic and ANTHROPIC_API_KEY for Anthropic. PRIGH_PROVIDER selects `openai`, `responses` (OpenAI Responses), `anthropic` or `deepseek` (DEEPSEEK_API_KEY and optional DEEPSEEK_BASE_URL). PRIGH_MODEL overrides the model. OPENAI_BASE_URL and ANTHROPIC_BASE_URL accept API roots including the version segment. Use `-faux` for offline testing. Try `list`, `read README.md`, `search example`, `diff` or `status` in faux mode. Git tools require the workspace to be the root of a repository.
 
-The workspace defaults to the calling directory. Use `-cwd DIR` to select another. Read access can send file contents to the chosen provider. Choose a trusted workspace without secrets. PRIGH_MODE selects `plan` (read-only, default), `chat` (no workspace tools), `ask` (prompt on the controlling terminal before each edit) or `auto-edit` (create a file or replace a unique string without confirmation). Use `PRIGH_MODE=ask ./prigh` in an interactive standalone terminal. In other clients and one-shot requests, ask mode denies edits. PRIGH_ALLOW_EDIT=1 selects auto-edit when PRIGH_MODE is unset. Except in chat mode, online requests include the workspace’s root AGENTS.md if readable. Only enable edits in a trusted checkout. The file checks do not isolate the agent from concurrent filesystem changes.
+The workspace defaults to the calling directory. Use `-cwd DIR` to select another. Read access can send file contents to the chosen provider. Choose a trusted workspace without secrets. PRIGH_MODE selects `plan` (read-only, default), `chat` (no workspace tools), `ask` (prompt on the controlling terminal before each edit) or `auto-edit` (create a file or replace a unique string without confirmation). Use `PRIGH_MODE=ask ./prigh` in an interactive standalone terminal. In web and ACP, ask mode requests permission from the connected client. Review each preview before allowing it. A missing response, stale identifier or changed file prevents the edit. Any client with access to the local web service can answer a pending request. One-shot requests cannot approve edits. PRIGH_ALLOW_EDIT=1 selects auto-edit when PRIGH_MODE is unset. Except in chat mode, online requests include the workspace’s root AGENTS.md if readable. Only enable edits in a trusted checkout. The file checks do not isolate the agent from concurrent filesystem changes.
+
+For a custom OpenAI-compatible endpoint, set PRIGH_PROVIDERS to an absolute path to trusted JSON, PRIGH_PROVIDER to its name, and PRIGH_MODEL to the model identifier. For example, this profile uses MY_PROXY_API_KEY if set.
+
+```json
+{"providers":{"my-proxy":{"base_url":"http://127.0.0.1:11434/v1","api":"chat","headers":{"X-Team":"docs"}}}}
+```
+
+Custom profiles accept `chat` or `responses`, with HTTPS or loopback HTTP. Choose a lowercase name containing letters, digits and hyphens. Keep the configuration outside the workspace.
 
 ## Live replies and desktop
 

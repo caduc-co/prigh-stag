@@ -61,22 +61,32 @@ function readLines(pipe, limit, receive) {
 const active = new Set()
 const groups = process.platform !== 'win32'
 
-export function runAgent(provider, model, mode, temporary, input, limit, receive, done) {
+export function runAgent(provider, model, mode, temporary, input, limit, receive, approval, done) {
   const cwd = resolve(process.env.PRIGH_WORKSPACE || process.cwd())
   const stream = process.env.PRIGH_STREAM !== '0'
   const env = { ...process.env, PRIGH_WORKSPACE: cwd, PRIGH_STREAM: stream ? '1' : '0' }
+  delete env.PRIGH_INTERACTIVE
+  env.PRIGH_APPROVAL_FD = '4'
   if (provider) env.PRIGH_PROVIDER = provider
   if (model) env.PRIGH_MODEL = model
   if (mode && env.PRIGH_MODE !== 'chat') env.PRIGH_MODE = mode
   if (temporary) env.PRIGH_MEMORY = '0'
   const child = spawn(process.execPath, [join(dist, 'agent.mjs')], {
     cwd, env, detached: groups,
-    stdio: ['pipe', 'pipe', 'ignore', stream ? 'pipe' : 'ignore']
+    stdio: ['pipe', 'pipe', 'ignore', stream ? 'pipe' : 'ignore', 'pipe']
   })
   let failed = false
+  const pipe = child.stdio[4]
+  let timer, pending = ''
+  const clear = () => {
+    clearTimeout(timer)
+    timer = undefined
+    approval.clear()
+  }
   // Each POSIX turn owns a process group, including delegate and MCP children.
   // Retire it at exit, before inherited pipes can delay the close event.
   const terminate = () => {
+    clear()
     if (!active.delete(terminate)) return
     try {
       if (groups) process.kill(-child.pid, 'SIGKILL')
@@ -88,7 +98,30 @@ export function runAgent(provider, model, mode, temporary, input, limit, receive
   if (child.pid > 1) active.add(terminate)
   child.once('exit', terminate)
   const cancel = () => { failed = true; terminate() }
-  child.on('error', () => { failed = true })
+  child.on('error', cancel)
+  pipe.on('error', cancel)
+  pipe.on('end', clear)
+  const respond = line => {
+    clearTimeout(timer)
+    timer = undefined
+    pipe.write(bytes(line + '\n'))
+  }
+  pipe.on('data', chunk => {
+    if (!active.has(terminate)) return
+    // One synchronous request at a time. JSON escapes can take six bytes per byte.
+    pending += chunk.toString('latin1')
+    if (timer || pending.length > 6 * 262144 + 1024) return cancel()
+    const end = pending.indexOf('\n')
+    if (end < 0) return
+    try {
+      if (end !== pending.length - 1 || !isUtf8(bytes(pending)) ||
+          !approval.propose(pending.slice(0, end), respond)) return cancel()
+      pending = ''
+      timer = setTimeout(approval.expire, 5 * 60 * 1000)
+    } catch {
+      cancel()
+    }
+  })
   child.stdout.on('error', cancel)
   child.stdin.on('error', cancel)
   if (stream) readLines(child.stdio[3], limit, receive)

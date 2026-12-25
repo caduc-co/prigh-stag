@@ -131,6 +131,28 @@ export const agentCreate = (name, approved, data) => attempt(() => {
 export const agentQuote = s => JSON.stringify(s).replace(/[^\x20-\x7e]/g,
   c => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'))
 
+export const proposalId = () => randomUUID()
+
+// Dedicated socket inherited only from a client that handles approval requests.
+// Never consume decisions from the conversation input or provider response.
+export const proposalExchange = line => attempt(() => {
+  const fd = 4
+  if (process.env.PRIGH_APPROVAL_FD !== '4' || !fs.fstatSync(fd).isSocket())
+    throw Error('Missing approval channel')
+  fs.writeFileSync(fd, Buffer.from(line + '\n', 'latin1'))
+  const reply = Buffer.alloc(1024)
+  let length = 0
+  while (length < reply.length) {
+    const n = fs.readSync(fd, reply, length, reply.length - length)
+    if (!n) break
+    length += n
+    const end = reply.indexOf(10)
+    if (end === length - 1) return reply.toString('utf8', 0, end)
+    if (end !== -1) break
+  }
+  throw Error('Invalid approval response')
+})
+
 export const agentPrompt = preview => attempt(() => {
   const fd = fs.openSync('/dev/tty', 'r+')
   try {

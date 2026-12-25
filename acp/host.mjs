@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { resolve } from 'node:path'
@@ -34,7 +35,7 @@ function directory(cwd) {
   return dir
 }
 
-const validKey = key => /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(key)
+export const validKey = key => /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(key)
 export const keys = cwd => attempt(() =>
   JSON.stringify(readdirSync(directory(cwd)).filter(validKey)))
 export const readRecord = (cwd, key) => attempt(() => {
@@ -62,20 +63,31 @@ export function send(line) {
   process.stdout.write(utf8(line) + '\n')
 }
 
+export function answer(key, line) {
+  const child = children.get(key)
+  if (!child) return
+  clearTimeout(child.timer)
+  child.timer = undefined
+  child.stdio[4].write(utf8(line) + '\n')
+}
+
 export function cancel(key) {
   const child = children.get(key)
   children.delete(key)
+  clearTimeout(child?.timer)
   child?.kill('SIGKILL')
 }
 
-export function run(key, cwd, history, done) {
+export function run(key, cwd, history, propose, expire, done) {
   const workspace = utf8(cwd)
   let child
   const fail = message => done({ $tag: 'Error', _0: bytes(message) })
   try {
+    const env = { ...process.env, PRIGH_WORKSPACE: workspace, PRIGH_APPROVAL_FD: '4', PRIGH_STREAM: '0' }
+    delete env.PRIGH_INTERACTIVE
     child = spawn(process.execPath, [resolve(process.argv[1], '../agent.mjs')], {
-      cwd: workspace, env: { ...process.env, PRIGH_WORKSPACE: workspace },
-      stdio: ['pipe', 'pipe', 'inherit']
+      cwd: workspace, env,
+      stdio: ['pipe', 'pipe', 'inherit', 'ignore', 'pipe']
     })
   } catch (error) {
     fail(error.message)
@@ -83,12 +95,35 @@ export function run(key, cwd, history, done) {
   }
   children.set(key, child)
   let output = '', failure
+  const pipe = child.stdio[4]
+  function abort() {
+    failure = 'Invalid approval channel'
+    child.kill('SIGKILL')
+  }
+  pipe.on('error', abort)
+  let buffer = ''
+  pipe.on('data', chunk => {
+    if (children.get(key) !== child || failure) return
+    buffer += chunk.toString('latin1')
+    // JSON escaping can expand each preview byte to six bytes.
+    if (buffer.length > 6 * 262144 + 128) return abort()
+    const end = buffer.indexOf('\n')
+    if (end < 0) return
+    if (end !== buffer.length - 1 || child.timer) return abort()
+    const line = buffer.slice(0, end)
+    buffer = ''
+    if (!isUtf8(Buffer.from(line, 'latin1'))) return abort()
+    if (!propose(line)) return abort()
+    child.timer = setTimeout(() => expire(), 300000)
+  })
   child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk })
   child.on('error', error => { failure = error.message })
   child.stdin.on('error', error => { failure = error.message })
   child.on('close', (code, signal) => {
     if (children.get(key) !== child) return
     children.delete(key)
+    if (child.timer || buffer) failure = 'Incomplete approval exchange'
+    clearTimeout(child.timer)
     if (failure || code !== 0) fail(failure || 'Agent exited with ' + (signal || code))
     else done({ $tag: 'Ok', _0: bytes(output) })
   })

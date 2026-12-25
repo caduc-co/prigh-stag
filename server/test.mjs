@@ -10,9 +10,18 @@ const home = resolve(mkdtempSync('server/.test-'))
 const dist = home + '/dist'
 let child, base
 const probe = createServer()
-async function start(stream, mode='plan') {
-  child = spawn(process.execPath, [dist + '/server.mjs'], {
-    env: { ...process.env, PRIGH_MODE: mode, PRIGH_PROVIDER: 'anthropic', PRIGH_MODEL: 'default',
+async function start(stream, mode='plan', fastExpiry=false) {
+  const args = [dist + '/server.mjs']
+  if (fastExpiry) {
+    // Accelerate only the five-minute timer in this server process.
+    const clock = `
+      const schedule = globalThis.setTimeout
+      globalThis.setTimeout = (fn, ms, ...args) => schedule(fn, ms === 300000 ? 50 : ms, ...args)
+    `
+    args.unshift('--import', 'data:text/javascript,' + encodeURIComponent(clock))
+  }
+  child = spawn(process.execPath, args, {
+    env: { ...process.env, PRIGH_INTERACTIVE: '1', PRIGH_MODE: mode, PRIGH_PROVIDER: 'anthropic', PRIGH_MODEL: 'default',
       PRIGH_MEMORY: '1', TEST_PORT: probe.address()?.port, PRIGH_STREAM: stream, PORT: '0', PRIGH_HOME: home, PRIGH_WORKSPACE: home, PRIGH_FAUX: '1' },
     stdio: ['ignore', 'pipe', 'inherit']
   })
@@ -40,7 +49,8 @@ try {
   for (const name of ['index.html','style.css','web.mjs']) writeFileSync(dist + '/' + name, name)
   writeFileSync(dist + '/agent.mjs', `
     import {spawn} from 'node:child_process'
-    import {readFileSync,writeSync} from 'node:fs'
+    import {randomUUID} from 'node:crypto'
+    import {readFileSync,readSync,writeSync} from 'node:fs'
     import {setTimeout as delay} from 'node:timers/promises'
     const input = readFileSync(0, 'utf8')
     const messages = JSON.parse(input)
@@ -67,6 +77,30 @@ try {
         writeSync(3,'\\n{"delta":"over cap"}\\n')
       }
     }
+    if (process.env.PRIGH_APPROVAL_FD !== '4' || 'PRIGH_INTERACTIVE' in process.env) process.exit(1)
+    if (text === 'edit example before => after') {
+      const id = randomUUID()
+      const preview = 'example 🌏\\n-before\\n+after'
+      const data = Buffer.from(JSON.stringify({id,preview})+'\\n')
+      const cut = data.indexOf('🌏') + 2
+      writeSync(4,data.subarray(0,cut))
+      await delay(15)
+      writeSync(4,data.subarray(cut))
+      const byte = Buffer.alloc(1)
+      let line = ''
+      do {
+        if (readSync(4,byte) !== 1) process.exit(1)
+        line += byte
+      } while (!line.endsWith('\\n'))
+      const reply = JSON.parse(line)
+      if (reply.id !== id || typeof reply.allow !== 'boolean') process.exit(1)
+      console.log(reply.allow ? 'allowed' : 'denied')
+      process.exit(0)
+    }
+    if (text === 'broken') {
+      writeSync(4,'{"id":"bad","preview":"bad"}\\n')
+      await delay(5000)
+    }
     if (text === 'fail') {
       await delay(300)
       process.exit(1)
@@ -87,7 +121,7 @@ try {
   assert.deepEqual(await api('GET','',undefined,200),[session])
   const send = (content, status=200) => api('POST',id+'/messages',{content},status)
   const action = (name, body={}, status=200) => api('POST',id+'/'+name,body,status)
-  for (const name of ['rename','fork','stop','settings','pin']) {
+  for (const name of ['rename','fork','stop','settings','pin','approval']) {
     await api('POST',id+'/'+name,{},403,{})
     await action(name,{extra:true},400)
     await api('POST','/missing/'+name,{},404)
@@ -242,6 +276,45 @@ try {
   assert.equal(hits[0].index,6)
   assert.match(hits[0].snippet,/Needle/)
   assert.ok(hits[0].snippet.length < long.length && !hits[0].snippet.includes('�'))
+  await stop()
+  await start(undefined,'ask')
+  assert.equal(await environment(saved),'anthropic,default,ask,1')
+  const decide = (id,allow,status=200) => api('POST',saved+'/approval',{allow,id},status)
+  let previous = session.id
+  for (const allow of [false,null,true]) {
+    const turn = api('POST',saved+'/messages',{content:'edit example before => after'},allow === null ? 409 : 200)
+    let state
+    for (let i=0;i<200;i++) {
+      state = await readCopy()
+      if (state.approval) break
+      await new Promise(resolve => setTimeout(resolve,10))
+    }
+    assert.equal(state.busy,true)
+    assert.equal(state.partial,'draft 🌏\n')
+    const {id,preview} = state.approval
+    assert.equal(preview,'example 🌏\n-before\n+after')
+    await decide(previous,true,409)
+    await decide(id,'true',400)
+    await api('POST',saved+'/approval',{id,allow:true},403,{})
+    assert.deepEqual((await readCopy()).approval,state.approval)
+    if (allow === null) await api('POST',saved+'/stop',{},200)
+    else assert.deepEqual(await decide(id,allow),{})
+    await decide(id,true,409)
+    const result = await turn
+    if (allow !== null) assert.equal(result.messages.at(-1).content,allow ? 'allowed' : 'denied')
+    assert.ok(!('approval' in await readCopy()))
+    previous = id
+  }
+  await api('POST',saved+'/messages',{content:'broken'},502)
+  await stop()
+  await start(undefined,'auto-edit',true)
+  // Emulate a path rule requesting approval outside ask mode.
+  const expired = await Promise.race([
+    api('POST',saved+'/messages',{content:'edit example before => after'},200),
+    new Promise((_,reject) => setTimeout(() => reject(Error('No timeout denial')),3000).unref())
+  ])
+  assert.equal(expired.messages.at(-1).content,'denied')
+  assert.ok(!('approval' in await readCopy()))
   console.log('Server checks passed')
 } finally {
   probe.close()

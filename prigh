@@ -2,7 +2,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 export PRIGH_WORKSPACE="${PRIGH_WORKSPACE:-$PWD}"
-unset PRIGH_INTERACTIVE
+unset PRIGH_INTERACTIVE PRIGH_APPROVAL_FD
 mode=terminal
 while (($#)); do
   case "$1" in

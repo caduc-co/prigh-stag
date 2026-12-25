@@ -116,6 +116,37 @@ let check_settings _unit =
   visible "#model-label" "OpenAI · test-model";
   hidden "#memory" "Temporary"
 
+let check_approval _unit =
+  let request_edit _unit =
+    fill "#draft" "edit example before => after";
+    click "#send";
+    visible "#deny:focus" "Deny";
+    visible "#approval-preview" "<proof> &";
+    visible "#approval-preview" "after";
+    visible "#stop" "Stop"
+  in
+  click "#new";
+  request_edit ();
+  reload ();
+  visible "#deny:focus" "Deny";
+  click "#stop";
+  hidden "#approval" "Allow";
+  hidden "#busy" "Prigh";
+  request_edit ();
+  reload ();
+  visible "#deny:focus" "Deny";
+  click "#deny";
+  hidden "#approval" "Allow";
+  hidden "#busy" "Prigh";
+  send "read example" "<proof> & before";
+  request_edit ();
+  click "#approve";
+  hidden "#approval" "Allow";
+  visible ".assistant" "Edited";
+  fill "#draft" "read example";
+  click "#send";
+  visible ".assistant" "<proof> & after"
+
 let check_stream _unit =
   let detail = "/api/sessions/mock" in
   let final = "{\"id\":\"mock\",\"busy\":false,\"messages\":[{\"role\":\"user\",\"content\":\"test stream\"},{\"role\":\"assistant\",\"content\":\"Final reply\"}]}" in
@@ -151,6 +182,7 @@ let main =
   fixture "original.txt" original_reply;
   fixture "branch.txt" branch_reply;
   fixture "proof.txt" answer;
+  fixture "example" "<proof> & before";
   visible "#sessions" "No sessions yet";
   fill "#draft" prompt;
   click "#send";
@@ -200,5 +232,6 @@ let main =
   reload ();
   visible "#sessions" "No sessions yet";
   check_settings ();
+  check_approval ();
   check_stream ();
   run ()

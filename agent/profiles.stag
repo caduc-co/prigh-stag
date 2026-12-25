@@ -1,0 +1,69 @@
+module S = Core.String
+module L = Core.List
+module J = Serialization.Json
+external load : string -> string = "providerProfiles" [@@js]
+external valid_url : string -> bool = "validProviderUrl" [@@js]
+
+let invalid reason =
+  prerr_endline (S.append "Invalid provider configuration: " reason);
+  exit 1
+
+let field obj key =
+  match obj with
+  | J.Object fields ->
+    (match L.assoc S.equal key fields with
+     | Some v -> v
+     | None -> J.Null)
+  | _ -> invalid "expected object"
+
+let key_name name =
+  let allowed = "abcdefghijklmnopqrstuvwxyz0123456789-" in
+  match S.is_empty name, S.for_all (fun c -> S.contains allowed c) name with
+  | false, true ->
+    let key = S.map (fun c -> match c with '-' -> '_' | _ -> c) name in
+    S.append (S.uppercase key) "_API_KEY"
+  | _ -> invalid "use lowercase letters, digits and hyphens for provider names"
+
+let header pair =
+  match pair with
+  | key, J.Text value ->
+    let safe = "abcdefghijklmnopqrstuvwxyz0123456789-" in
+    (match S.lowercase key with
+     | "host" | "authorization" | "x-api-key" | "proxy-authorization"
+     | "transfer-encoding" | "content-type" | "content-length" | "connection" ->
+       invalid "reserved header"
+     | k ->
+       match S.for_all (fun c -> S.contains safe c) k,
+             S.contains value '\r', S.contains value '\n' with
+       | true, false, false -> (k, J.Text value)
+       | _ -> invalid "invalid header")
+  | _ -> invalid "expected a string header value"
+
+let custom file name =
+  let key = key_name name in
+  let config =
+    match J.parse (load file) with
+    | Ok data -> field (field data "providers") name
+    | Error _ -> invalid "cannot load PRIGH_PROVIDERS"
+  in
+  let url =
+    match field config "base_url" with
+    | J.Text s ->
+      (match valid_url s with
+       | true -> s
+       | false -> invalid "expected HTTPS or loopback HTTP")
+    | _ -> invalid "missing base_url"
+  in
+  let api =
+    match field config "api" with
+    | J.Null | J.Text "chat" -> "openai"
+    | J.Text "responses" -> "responses"
+    | _ -> invalid "expected chat or responses"
+  in
+  let headers =
+    match field config "headers" with
+    | J.Null -> []
+    | J.Object pairs -> L.map header pairs
+    | _ -> invalid "invalid headers"
+  in
+  (api, key, url, headers)

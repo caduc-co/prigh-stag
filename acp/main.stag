@@ -12,7 +12,9 @@ external write_record : string -> string -> string -> result[string, string] = "
 external listen : (string -> unit) -> unit = "listen" [@@js]
 external send : string -> unit = "send" [@@js]
 external cancel : string -> unit = "cancel" [@@js]
-external run : string -> string -> string -> (result[string, string] -> unit) -> unit = "run" [@@js]
+external valid_key : string -> bool = "validKey" [@@js]
+external answer : string -> string -> unit = "answer" [@@js]
+external run : string -> string -> string -> (string -> bool) -> (unit -> unit) -> (result[string, string] -> unit) -> unit = "run" [@@js]
 
 let field key value =
   let find fields =
@@ -127,6 +129,66 @@ let load id cwd key =
     | true, Some _ -> error id "-32000" "Session busy"
     | true, None -> restore ()
 
+let approvals = Ptr.make Map.empty
+
+let tool_update key fields =
+  emit [("method", J.Text "session/update");
+        ("params", J.Object [("sessionId", J.Text key); ("update", J.Object fields)])]
+
+let decide key allow =
+  match Map.find String.compare approvals.* key with
+  | None -> ()
+  | Some (_, tool) ->
+    approvals.* <- Map.remove String.compare approvals.* key;
+    answer key (J.to_string (J.Object [("id", J.Text tool); ("allow", J.Bool allow)]));
+    let status = match allow with | true -> "completed" | false -> "failed" in
+    tool_update key [("sessionUpdate", J.Text "tool_call_update"); ("toolCallId", J.Text tool);
+                     ("status", J.Text status)]
+
+let propose key line =
+  match J.parse line with
+  | Error _ -> false
+  | Ok proposal ->
+    match field "id" proposal, field "preview" proposal with
+    | Some (J.Text tool), Some (J.Text preview) ->
+      (match valid_key tool, Int.lt (Core.String.length preview) 262145 with
+       | true, true ->
+         let id = uuid () in
+         let option kind name =
+           J.Object [("optionId", J.Text kind); ("kind", J.Text kind); ("name", J.Text name)]
+         in
+         let content = J.Object [("type", J.Text "text"); ("text", J.Text preview)] in
+         let call = [("toolCallId", J.Text tool); ("title", J.Text "Approve edit");
+                     ("kind", J.Text "edit"); ("status", J.Text "pending");
+                     ("content", J.Array [J.Object [("type", J.Text "content"); ("content", content)]])] in
+         approvals.* <- Map.add String.compare approvals.* key (id, tool);
+         tool_update key (cons ("sessionUpdate", J.Text "tool_call") call);
+         emit [("id", J.Text id); ("method", J.Text "session/request_permission");
+               ("params", J.Object [("sessionId", J.Text key); ("toolCall", J.Object call);
+                 ("options", J.Array [option "allow_once" "Allow once"; option "reject_once" "Reject"])])];
+         true
+       | _ -> false)
+    | _ -> false
+
+let permission_response id msg =
+  let selected =
+    match field "jsonrpc" msg, field "error" msg, field "result" msg with
+    | Some (J.Text "2.0"), None, Some result ->
+      (match field "outcome" result with
+       | None -> false
+       | Some outcome ->
+         match field "outcome" outcome, field "optionId" outcome with
+         | Some (J.Text "selected"), Some (J.Text "allow_once") -> true
+         | _ -> false)
+    | _ -> false
+  in
+  Map.iter (fun key pair ->
+    match pair with
+    | (pending, _) ->
+      match String.equal pending id with
+      | true -> decide key selected
+      | false -> ()) approvals.*
+
 let prompt id key s blocks =
   let text block =
     match field "type" block, field "text" block with
@@ -140,7 +202,9 @@ let prompt id key s blocks =
     let history = cons (message "user" (String.concat "\n" parts)) s.history in
     save key {cwd = s.cwd; history = s.history; active = Some id};
     run key s.cwd (J.to_string (J.Array (Core.List.rev history)))
+      (fun line -> propose key line) (fun _ -> decide key false)
       (fun result ->
+         decide key false;
          match result with
          | Error reason ->
            save key s;
@@ -169,6 +233,7 @@ let cancel_turn key s =
   | None -> ()
   | Some pending ->
     cancel key;
+    decide key false;
     save key {cwd = s.cwd; history = s.history; active = None};
     stop pending "cancelled"
 
@@ -214,6 +279,8 @@ let receive line =
   | Error _ -> error J.Null "-32700" "Parse error"
   | Ok msg ->
     match field "jsonrpc" msg, field "id" msg, field "method" msg, field "params" msg with
+    | _, Some (J.Text id), None, _ -> permission_response id msg
+    | _, Some (J.Number _), None, _ -> ()
     | Some (J.Text "2.0"), None, Some (J.Text "session/cancel"), Some params ->
       with_session params cancel_turn (fun _ -> ())
     | Some (J.Text "2.0"), None, Some (J.Text _), _ -> ()
