@@ -1,0 +1,114 @@
+module J = Serialization.Json
+module S = Core.String
+module L = Core.List
+
+external env : string -> string = "forgeEnv" [@@js]
+external get : string -> string -> string -> (result[string, string] -> unit) -> unit = "forgeGet" [@@js]
+
+let fail msg = prerr_endline msg; exit 1
+let usage (_ : unit) =
+  prerr_endline "Usage: node dist/forge.mjs issues|pulls|runs OWNER/REPO [NUMBER]";
+  exit 2
+
+let component name =
+  let valid c =
+    match c with '-' | '_' | '.' -> true | _ -> Core.Char.is_alphanum c
+  in
+  match name with
+  | "" | "." | ".." -> false
+  | _ -> S.for_all valid name
+
+let field key item =
+  match item with
+  | J.Object fields ->
+    (match L.find (fun pair -> match pair with (k, _) -> S.equal key k) fields with
+     | Some (_, v) -> v
+     | None -> J.Null)
+  | _ -> fail "Expected an object from forge"
+
+let issue item =
+  match field "pull_request" item with J.Null -> true | _ -> false
+
+let items value =
+  match value with J.Array rows -> rows | _ -> fail "Expected a list from forge"
+
+let select forgejo command number value =
+  match command, number, forgejo with
+  | "runs", "", _ -> J.Array (items (field "workflow_runs" value))
+  | "runs", _, true ->
+    (* Forgejo lists tasks, with a shared run_number for jobs in one run. *)
+    let matches row =
+      match field "run_number" row with
+      | J.Number n -> S.equal n number
+      | _ -> false
+    in
+    (match L.filter matches (items (field "workflow_runs" value)) with
+     | [] -> fail "Run missing from this page of Forgejo tasks"
+     | rows -> J.Array rows)
+  | "issues", "", _ -> J.Array (L.filter issue (items value))
+  | _, "", _ -> J.Array (items value)
+  | _ ->
+    match value with
+    | J.Object _ ->
+      (match command, issue value with
+       | "issues", false -> fail "That number is a pull request"
+       | _ -> value)
+    | _ -> fail "Expected forge details"
+
+let request command repo number =
+  let forgejo =
+    match env "PRIGH_FORGE_KIND" with
+    | "" | "github" -> false
+    | "forgejo" -> true
+    | _ -> fail "Expected PRIGH_FORGE_KIND=github or forgejo"
+  in
+  let base =
+    match env "PRIGH_FORGE_URL", forgejo with
+    | "", false -> "https://api.github.com"
+    | "", true -> fail "Forgejo requires PRIGH_FORGE_URL"
+    | url, _ -> url
+  in
+  let root = match S.ends_with "/" base with true -> S.drop_suffix base 1 | false -> base in
+  let prefix =
+    match forgejo, S.ends_with "/api/v1" root with
+    | true, false -> "/api/v1"
+    | _ -> ""
+  in
+  let suffix = match number with "" -> "" | n -> S.concat "" ["/"; n] in
+  let resource =
+    match command, forgejo with
+    | "issues", _ | "pulls", _ -> S.concat "" [command; suffix]
+    | "runs", false -> S.concat "" ["actions/runs"; suffix]
+    | "runs", true -> "actions/tasks"
+    | _ -> usage ()
+  in
+  let path = S.concat "" [prefix; "/repos/"; repo; "/"; resource] in
+  let scheme = match forgejo with true -> "token" | false -> "Bearer" in
+  let receive result =
+    match result with
+    | Error msg -> fail msg
+    | Ok data ->
+      match J.parse data with
+      | Error _ -> fail "Invalid forge JSON"
+      | Ok value -> print_endline (J.to_string (select forgejo command number value))
+  in
+  get root path scheme receive
+
+let main : unit =
+  let args =
+    match argv () with
+    | [command; repo] -> (command, repo, "")
+    | [command; repo; number] ->
+      (match S.starts_with "0" number, S.for_all Core.Char.is_digit number, number with
+       | _, _, "" -> usage ()
+       | false, true, _ -> (command, repo, number)
+       | _ -> usage ())
+    | _ -> usage ()
+  in
+  match args with (command, repo, number) ->
+  match S.split_on_char '/' repo with
+  | [owner; name] ->
+    (match component owner, component name with
+     | true, true -> request command repo number
+     | _ -> usage ())
+  | _ -> usage ()

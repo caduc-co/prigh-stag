@@ -59,10 +59,14 @@ export async function agentPost(url, headers, body, streaming, line, finish, rec
   }
 }
 
-function resolveSafe(name) {
+function workspace() {
+  return fs.realpathSync(process.env.PRIGH_WORKSPACE || '.')
+}
+
+function resolveSafe(name, base = workspace()) {
   if (path.isAbsolute(name) || name.split('/').includes('..'))
     throw Error('Expected a workspace-relative path')
-  let file = fs.realpathSync(process.env.PRIGH_WORKSPACE || '.')
+  let file = base
   for (const part of name.split('/')) {
     if (!part || part === '.') continue
     if (part === '.git') throw Error('Git metadata is outside the tool scope')
@@ -205,9 +209,49 @@ export const agentWrite = (name, approved, original, data) => attempt(() => {
 
 export const agentIndex = (s, sub, start) => BigInt(s.indexOf(sub, Number(start)))
 
-export const agentList = name => attempt(() =>
-  fs.readdirSync(resolveSafe(text(name)), {withFileTypes:true})
-    .map(e => e.name + (e.isDirectory() ? '/' : '')).sort().slice(0, 500).join('\n'))
+function list(dir) {
+  return fs.readdirSync(dir, {withFileTypes:true})
+    .map(e => e.name + (e.isDirectory() ? '/' : '')).sort().slice(0, 500).join('\n')
+}
+
+export const agentList = name => attempt(() => list(resolveSafe(text(name))))
+
+// Only the skill bindings accept an external base. Keep HOME last even
+// when it is also an ancestor of the workspace.
+function skillBases() {
+  if (process.env.PRIGH_INHERIT_SKILLS !== '1') return []
+  const cwd = workspace()
+  const home = process.env.HOME && path.isAbsolute(process.env.HOME)
+    ? path.resolve(process.env.HOME) : null
+  const bases = []
+  for (let dir = cwd; dir !== path.dirname(dir);) {
+    dir = path.dirname(dir)
+    if (dir !== home && !dir.includes('\n')) bases.push(dir)
+  }
+  if (home && home !== cwd && !home.includes('\n')) {
+    try {
+      if (fs.realpathSync(home) === home) bases.push(home)
+    } catch {} // Missing or inaccessible HOME.
+  }
+  return bases
+}
+
+export const agentSkillBases = () => attempt(() => skillBases().join('\n'))
+
+function skillPath(base, name) {
+  base = text(base)
+  name = text(name)
+  if (!skillBases().includes(base) || !/^\.(prigh|claude|agents)\/skills(\/|$)/.test(name))
+    throw Error('Expected an inherited skill path')
+  return resolveSafe(name, base)
+}
+
+export const agentSkillList = (base, name) => attempt(() => list(skillPath(base, name)))
+export const agentSkillRead = (base, name) => attempt(() => {
+  const file = skillPath(base, name)
+  if (path.basename(file) !== 'SKILL.md') throw Error('Expected SKILL.md')
+  return read(file)
+})
 
 export const agentSearch = (name, pattern) => attempt(() => {
   const root = resolveSafe(text(name))

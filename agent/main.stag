@@ -428,8 +428,49 @@ let compact history =
              L.append systems (L.append context (L.drop count turns)))
         | _ -> history
 
+(* Mask only completed rounds, leaving the current results intact. *)
+let mask_previous messages =
+  match Core.Int.of_string (env "PRIGH_MASK_BYTES") with
+  | None -> messages
+  | Some limit ->
+    let replace_content obj update =
+      match obj with
+      | J.Object fields ->
+        J.Object (L.map (fun pair ->
+          match pair with
+          | "content", value -> ("content", update value)
+          | _ -> pair) fields)
+      | _ -> obj
+    in
+    let mask value =
+      match value with
+      | J.Text s ->
+        (match Int.gt (S.length s) limit with
+         | true -> J.Text "[Earlier tool output omitted]"
+         | false -> value)
+      | _ -> value
+    in
+    let block item =
+      match get item "type" with
+      | "tool_result" -> replace_content item mask
+      | _ -> item
+    in
+    let shorten msg =
+      match get msg "role", field msg "content" with
+      | "tool", _ -> replace_content msg mask
+      | "user", J.Array items -> replace_content msg (fun _ -> J.Array (L.map block items))
+      | _ -> msg
+    in
+    match Int.gt limit 0 with true -> L.map shorten messages | false -> messages
+
 let online original =
-  let shortened = compact original in
+  Usage.check ();
+  (* A separate summariser cannot share this process's usage counter. *)
+  let shortened =
+    match env "PRIGH_TOKEN_BUDGET" with
+    | "" -> compact original
+    | _ -> original
+  in
   let input_history =
     match S.strip (memory_context ()) with
     | "" -> shortened
@@ -498,15 +539,17 @@ let online original =
   in
   let fixed = L.append options [("model", J.Text model)] in
   let loop messages budget =
+    Usage.check ();
     let body = Wire.Json.to_string (J.Object (L.append fixed [("messages", J.Array messages)])) in
     let next assistant calls =
+      Usage.check ();
       let left = Int.sub budget (L.length calls) in
       match Int.lt left 0 with
       | true -> fail "Tool limit exceeded"
       | false ->
         let results = L.map (execute anthropic) calls in
         let replies = choose [message "user" (J.Array results)] results in
-        loop (L.append messages (L.append [assistant] replies)) left
+        loop (L.append (mask_previous messages) (L.append [assistant] replies)) left
     in
     let continue assistant calls =
       match goal, calls with
@@ -527,6 +570,7 @@ let online original =
     in
     let receive raw =
       let response = parse raw in
+      Usage.record response;
       match anthropic with
       | true ->
         let content = field response "content" in

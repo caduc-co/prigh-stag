@@ -7,6 +7,9 @@ test('large strings rejoin their own parse without changing JSON structure', () 
   const record = {a:[data,data],b:'"'+data+'"',c:'x\ny',d:'λ'}
   const raw = Buffer.from(JSON.stringify(record)).toString('latin1')
   const pool = stringPool()
+  const spaced = '["first",' + ' '.repeat(8192) + '"second"]'
+  assert.equal(pool.pack(spaced), spaced)
+  assert.equal(pool.pack('{"' + data + '":1}'), '{"' + data + '":1}')
   const compact = pool.pack(raw)
   assert.ok(compact.length < raw.length / 2)
   const decoded = JSON.parse(Buffer.from(compact,'latin1').toString(),

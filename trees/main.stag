@@ -1,0 +1,46 @@
+module S = Core.String
+
+external git : array[string] -> bool -> int = "treesGit" [@@js]
+external destination : string -> string = "treesDestination" [@@js]
+
+let fail message = prerr_endline message; exit 1
+
+let create branch =
+  let refname = S.append "refs/heads/" branch in
+  (* Check the literal ref, avoiding --branch's previous-checkout expansion. *)
+  (match branch with
+   | "HEAD" | "@" -> fail "Invalid branch name"
+   | _ ->
+     match S.prefix branch 1, git [|"check-ref-format"; refname|] true with
+     | "-", _ -> fail "Invalid branch name"
+     | _, 0 -> ()
+     | _ -> fail "Invalid branch name");
+  let existing =
+    match git [|"show-ref"; "--verify"; "--quiet"; refname|] true with
+    | 0 -> true
+    | 1 ->
+      (match git [|"rev-parse"; "--verify"; "HEAD^{commit}"|] true with
+       | 0 -> false
+       | _ -> fail "Cannot create a branch without a HEAD commit")
+    | _ -> fail "Cannot inspect workspace branches"
+  in
+  let slug = S.map (fun c -> match c with '/' -> '-' | _ -> c) branch in
+  let path = destination slug in
+  (match path with "" -> fail "Cannot prepare worktrees directory" | _ -> ());
+  let args =
+    match existing with
+    | true -> [|"worktree"; "add"; "--quiet"; "--"; path; branch|]
+    | false -> [|"worktree"; "add"; "--quiet"; "-b"; branch; "--"; path; "HEAD"|]
+  in
+  match git args false with
+  | 0 -> print_endline path
+  | code -> exit code
+
+let main : unit =
+  match argv () with
+  | ["list"] -> exit (git [|"worktree"; "list"|] false)
+  | ["create"; ""] -> fail "Invalid branch name"
+  | ["create"; branch] -> create branch
+  | _ ->
+    prerr_endline "Usage: node dist/trees.mjs list | create BRANCH";
+    exit 2

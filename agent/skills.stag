@@ -4,7 +4,16 @@ module L = Core.List
 external read_file : string -> result[string, string] = "agentRead" [@@js]
 external list_files : string -> result[string, string] = "agentList" [@@js]
 
-type skill = {name : string; path : string; description : string; manual : bool}
+external skill_bases : unit -> result[string, string] = "agentSkillBases" [@@js]
+external inherited_list : string -> string -> result[string, string] = "agentSkillList" [@@js]
+external inherited_read : string -> string -> result[string, string] = "agentSkillRead" [@@js]
+
+let read_skill base path =
+  match base with
+  | "" -> read_file path
+  | _ -> inherited_read base path
+
+type skill = {base : string; name : string; path : string; description : string; manual : bool}
 
 let unquote s =
   match Int.gt (S.length s) 1 with
@@ -37,12 +46,16 @@ let metadata raw =
 let discover (_ : unit) =
   let remaining = Ptr.make 128 in
   let known = Ptr.make [] in
-  let visit depth dir fallback =
+  let visit base depth dir fallback =
     match Int.lt depth 0, Int.lt remaining.* 1 with
     | true, _ | _, true -> ()
     | _ ->
       remaining.* <- Int.sub remaining.* 1;
-      match list_files dir with
+      let entries = match base with
+        | "" -> list_files dir
+        | _ -> inherited_list base dir
+      in
+      match entries with
       | Error _ -> ()
       | Ok raw ->
         let files = S.split_on_char '\n' raw in
@@ -50,7 +63,7 @@ let discover (_ : unit) =
         (match L.mem S.equal "SKILL.md" files with
          | false -> ()
          | true ->
-           match read_file path with
+           match read_skill base path with
            | Error _ -> ()
            | Ok body ->
              let attrs = metadata body in
@@ -60,8 +73,10 @@ let discover (_ : unit) =
                | None -> d
              in
              let name = attr "name" fallback in
-             let skill = {name = name; path = path; description = attr "description" "";
-               manual = S.equal (attr "disable-model-invocation" "") "true"} in
+             let skill = {base = base; name = name; path = path; description = attr "description" "";
+               manual = match base with
+                 | "" -> S.equal (attr "disable-model-invocation" "") "true"
+                 | _ -> true} in
              match L.assoc S.equal name known.* with
              | None -> known.* <- L.append known.* [(name, skill)]
              | Some _ -> ());
@@ -70,10 +85,17 @@ let discover (_ : unit) =
           | false -> ()
           | true ->
             let child = S.drop_suffix file 1 in
-            visit (Int.sub depth 1) (S.concat "/" [dir; child]) child) files
+            visit base (Int.sub depth 1) (S.concat "/" [dir; child]) child) files
   in
-  L.iter (fun root -> visit 4 (S.append root "/skills") "skills")
-    [".prigh"; ".claude"; ".agents"];
+  let scan base =
+    L.iter (fun root -> visit base 4 (S.append root "/skills") "skills")
+      [".prigh"; ".claude"; ".agents"]
+  in
+  scan "";
+  (match skill_bases () with
+   | Ok bases -> L.iter (fun base ->
+       match base with "" -> () | _ -> scan base) (S.split_on_char '\n' bases)
+   | Error _ -> ());
   known.*
 
 let listing all skills =
@@ -82,7 +104,13 @@ let listing all skills =
     | _, skill ->
       match all, skill.manual with
       | false, true -> None
-      | _ -> Some (S.concat "  " [S.append "/skill:" skill.name; skill.description; skill.path])
+      | _ ->
+        let path = match skill.base with
+          | "" -> skill.path
+          | "/" -> S.append "/" skill.path
+          | base -> S.concat "/" [base; skill.path]
+        in
+        Some (S.concat "  " [S.append "/skill:" skill.name; skill.description; path])
   in
   S.concat "\n" (L.filter_map describe skills)
 
@@ -98,6 +126,6 @@ let expand line skills =
     match L.assoc S.equal name skills with
   | None -> Error (S.append "Unknown skill. Run /skills to list available skills. " name)
   | Some skill ->
-    match read_file skill.path with
+    match read_skill skill.base skill.path with
     | Error e -> Error e
     | Ok body -> Ok (S.concat "\n" [body; args])

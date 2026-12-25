@@ -6,7 +6,7 @@ else
 DRIVER = $(STAG2)/bootstrap/node $(STAG2)/_build/stag2_build.mjs
 WEB_TARGET = browser
 endif
-NODE_APPS = agent server terminal acp review export desktop delegate mcp memory
+NODE_APPS = agent server terminal acp review export desktop delegate mcp memory forge trees
 .PHONY: all compiler $(NODE_APPS) web test
 .NOTPARALLEL:
 all: $(NODE_APPS) web

@@ -8,12 +8,12 @@ while (($#)); do
   case "$1" in
     --tui) export PRIGH_TUI=1 ;;
     -web|--web) mode=server ;;
-    desktop|mcp|delegate|memory|export) mode=$1; shift; break ;;
+    desktop|mcp|delegate|memory|trees|forge|export) mode=$1; shift; break ;;
     acp|--acp) mode=acp ;;
     diff|status|log|comment|comments|resolve) mode=review; break ;;
     -faux|--faux) export PRIGH_FAUX=1 ;;
     -cwd|--cwd) PRIGH_WORKSPACE="$(cd "${2:?missing workspace}" && pwd)"; shift ;;
-    -h|--help) echo 'Usage: prigh [-faux] [-cwd DIR] [--tui|-web|desktop|mcp|delegate|memory|acp|diff|status|log|comment|comments|resolve|--image FILE|--sessions|--session ID|export ID [markdown|json]] [--] [PROMPT]'; exit ;;
+    -h|--help) echo 'Usage: prigh [-faux] [-cwd DIR] [--tui|-web|desktop|mcp|delegate|memory|trees|forge|acp|diff|status|log|comment|comments|resolve|--image FILE|--sessions|--session ID|export ID [markdown|json]] [--] [PROMPT]'; exit ;;
     --) shift; break ;;
     *) break ;;
   esac

@@ -13,8 +13,8 @@ export function stringPool() {
   return {
     stash,
     restore: key => values.get(key) ?? key,
-    pack: raw => raw.replace(/(?<!\\)"([^"\\\x00-\x1f\x7f-\xff]{4096,})"(?!\s*:)/g,
-      (_,s) => '"' + stash(s) + '"'),
+    pack: raw => raw.replace(/((?:^|[:,\[])[ \r\n\t]*)"([^"\\\x00-\x1f\x7f-\xff]{4096,})"(?=[ \r\n\t]*(?:[,\]}]|$))/g,
+      (_,before,s) => before + '"' + stash(s) + '"'),
     unpack: raw => !prefix ? raw : raw.replace(new RegExp('"(' + prefix + '-[0-9]+)"','g'),
       (_,key) => '"' + values.get(key) + '"')
   }

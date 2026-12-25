@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 
-test('ACP stdio and agent subprocess contract', { timeout: 120000 }, async t => {
+function echoAgent(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'acp-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   symlinkSync(new URL('../dist/acp.mjs', import.meta.url), join(cwd, 'acp.mjs'))
@@ -48,6 +48,15 @@ test('ACP stdio and agent subprocess contract', { timeout: 120000 }, async t => 
     assert.equal(msg.id, id)
     return msg
   }
+  async function shutdown() {
+    child.stdin.end()
+    assert.deepEqual(await once(child, 'close'), [0, null])
+  }
+  return { cwd, send, read, start, shutdown, child }
+}
+
+test('ACP stdio and agent subprocess contract', { timeout: 120000 }, async t => {
+  const { cwd, send, read, start, shutdown, child } = echoAgent(t)
   child.stdin.write('{\n')
   assert.equal((await read(null)).error.code, -32700)
   send(0, 'initialize', { protocolVersion: 1, clientCapabilities: {} })
@@ -57,7 +66,7 @@ test('ACP stdio and agent subprocess contract', { timeout: 120000 }, async t => 
   assert.deepEqual(init.agentCapabilities.promptCapabilities, {
     image: true, embeddedContext: true, audio: false
   })
-  assert.deepEqual(init.agentCapabilities.sessionCapabilities.list, {})
+  assert.deepEqual(init.agentCapabilities.sessionCapabilities, { list: {}, resume: {}, close: {} })
   send(1, 'session/new', { cwd, mcpServers: [] })
   const { sessionId } = (await read(1)).result
   assert.equal(typeof sessionId, 'string')
@@ -110,8 +119,7 @@ test('ACP stdio and agent subprocess contract', { timeout: 120000 }, async t => 
   assert.equal((await read(7)).error.code, -32602)
   send(8, 'unknown')
   assert.equal((await read(8)).error.code, -32601)
-  child.stdin.end()
-  assert.deepEqual(await once(child, 'close'), [0, null])
+  await shutdown()
 
   start()
   send(9, 'session/list', { cwd: tmpdir() })
@@ -160,8 +168,7 @@ test('ACP stdio and agent subprocess contract', { timeout: 120000 }, async t => 
   blocks('limit', { type: 'text', text: 'limit' }, big(0), png, jpeg)
   assert.equal((await read()).params.update.content.text, 'ok')
   assert.equal((await read('limit')).result.stopReason, 'end_turn')
-  child.stdin.end()
-  assert.deepEqual(await once(child, 'close'), [0, null])
+  await shutdown()
 
   start(tmpdir())
   send('empty', 'session/new')
@@ -173,8 +180,66 @@ test('ACP stdio and agent subprocess contract', { timeout: 120000 }, async t => 
   assert.equal((await read(17)).error.code, -32602)
   send(18, 'session/load', { cwd, sessionId })
   assert.equal((await read(18)).error.code, -32602)
-  child.stdin.end()
-  assert.deepEqual(await once(child, 'close'), [0, null])
+  await shutdown()
+})
+
+test('ACP ordered replay, silent resume and isolated close across two sessions', { timeout: 15000 }, async t => {
+  const { cwd, send, read, shutdown, start } = echoAgent(t)
+  async function create(id) {
+    send(id, 'session/new', { cwd })
+    return (await read(id)).result.sessionId
+  }
+  const a = await create(1)
+  const b = await create(2)
+  assert.notEqual(a, b)
+  const history = new Map([[a, []], [b, []]])
+  function prompt(id, sessionId, text) {
+    send(id, 'session/prompt', { sessionId, prompt: [{ type: 'text', text }] })
+  }
+  async function chunk(sessionId, { role, content }) {
+    const event = await read()
+    assert.equal(event.method, 'session/update')
+    assert.deepEqual(event.params, { sessionId, update: {
+      sessionUpdate: role === 'user' ? 'user_message_chunk' : 'agent_message_chunk',
+      content: { type: 'text', text: content }
+    } })
+  }
+  async function turn(id, sessionId, text) {
+    prompt(id, sessionId, text)
+    const messages = history.get(sessionId)
+    messages.push({ role: 'user', content: text })
+    const answer = { role: 'assistant', content: JSON.stringify(messages) }
+    await chunk(sessionId, answer)
+    assert.equal((await read(id)).result.stopReason, 'end_turn')
+    messages.push(answer)
+  }
+  await turn(3, a, 'alpha')
+  await turn(4, b, 'beta')
+  await turn(5, a, 'second')
+  await shutdown()
+  start()
+  send(6, 'session/list', { cwd })
+  assert.deepEqual((await read(6)).result.sessions.map(s => [s.sessionId, s.title]),
+    [[a, 'alpha'], [b, 'beta']])
+  send(7, 'session/resume', { cwd, sessionId: b })
+  assert.deepEqual((await read(7)).result, {})
+  send(8, 'session/load', { cwd, sessionId: a })
+  for (const message of history.get(a)) await chunk(a, message)
+  assert.deepEqual((await read(8)).result, {})
+  await turn(9, a, 'after load')
+  prompt(10, a, 'wait')
+  send(11, 'session/close', { sessionId: a })
+  assert.equal((await read(10)).result.stopReason, 'cancelled')
+  assert.deepEqual((await read(11)).result, {})
+  prompt(12, a, 'closed')
+  assert.equal((await read(12)).error.code, -32602)
+  send(13, 'session/resume', { cwd, sessionId: a })
+  assert.deepEqual((await read(13)).result, {})
+  await turn(14, a, 'after resume')
+  send(15, 'session/close', { sessionId: a })
+  assert.deepEqual((await read(15)).result, {})
+  await turn(16, b, 'still open')
+  await shutdown()
 })
 
 test('ACP edit permission over fd 4', { timeout: 15000 }, async t => {
@@ -233,12 +298,22 @@ test('ACP edit permission over fd 4', { timeout: 15000 }, async t => {
   send({ method: 'session/cancel', params: { sessionId } })
   assert.equal((await read()).params.update.status, 'failed')
   assert.deepEqual(await read(), { jsonrpc: '2.0', id: 2, result: { stopReason: 'cancelled' } })
+  const closed = await ask('closing')
+  send({ id: 'close', method: 'session/close', params: { sessionId } })
+  assert.deepEqual((await read()).params.update, {
+    sessionUpdate: 'tool_call_update', toolCallId: closed.params.toolCall.toolCallId, status: 'failed'
+  })
+  assert.deepEqual(await read(), { jsonrpc: '2.0', id: 'closing', result: { stopReason: 'cancelled' } })
+  assert.deepEqual(await read(), { jsonrpc: '2.0', id: 'close', result: {} })
+  send({ id: 'resume', method: 'session/resume', params: { sessionId, cwd } })
+  assert.deepEqual(await read(), { jsonrpc: '2.0', id: 'resume', result: {} })
   let id = 3
   for (const response of [selected('allow_once'), selected('reject_once'), selected('unknown'),
     { result: { outcome: { outcome: 'cancelled' } } }, { result: {} },
     { error: { code: -32601, message: 'unsupported' } }, null]) {
     const req = await ask(id, id === 3 ? 'large' : undefined)
     send({ id: stale.id, ...selected('allow_once') })
+    send({ id: closed.id, ...selected('allow_once') })
     if (response) send({ id: req.id, ...response })
     const allow = id === 3
     assert.deepEqual((await read()).params.update, {

@@ -36,6 +36,8 @@ In a **standalone** interactive terminal, `/compact` asks the configured provide
 
 Use `/bg COMMAND` to run a Bash command in the workspace, `/jobs` to list jobs, `/output ID` to see recent output and `/kill ID` to stop one. These commands execute with your own account permissions, independently of the model’s access mode. The model cannot invoke them. Jobs belong to the current terminal.
 
+ACP editors can use `session/load` to replay saved history, `session/resume` to continue without replay, and `session/close` to cancel a pending prompt and release the session while keeping its saved transcript.
+
 ## Providers and tools
 
 Set OPENAI_API_KEY for OpenAI, or PRIGH_PROVIDER=anthropic and ANTHROPIC_API_KEY for Anthropic. PRIGH_PROVIDER selects `openai`, `responses` (OpenAI Responses), `anthropic` or `deepseek` (DEEPSEEK_API_KEY and optional DEEPSEEK_BASE_URL). PRIGH_MODEL overrides the model. OPENAI_BASE_URL and ANTHROPIC_BASE_URL accept API roots including the version segment. Use `-faux` for offline testing. Try `list`, `read README.md`, `search example`, `diff` or `status` in faux mode. Git tools require the workspace to be the root of a repository.
@@ -64,7 +66,7 @@ For a terminal prompt, run `./prigh --image screenshot.png "Explain this error"`
 
 ## Skills, notes and context
 
-Use `/skills` or `/skill:NAME arguments` in a workspace-enabled online conversation. The loader checks `.prigh/skills`, `.claude/skills` and `.agents/skills` in that order under the working directory. It supports single-line frontmatter values for name, description and disable-model-invocation. Discovery is bounded to 128 directories and four levels below each skills root.
+Use `/skills` or `/skill:NAME arguments` in a workspace-enabled online conversation. The loader checks `.prigh/skills`, `.claude/skills` and `.agents/skills` in that order under the working directory. It supports single-line frontmatter values for name, description and disable-model-invocation. Set PRIGH_INHERIT_SKILLS=1 to include manual skills from parent directories and HOME. Workspace definitions win, followed by the nearest ancestor, then HOME. Discovery is bounded to 128 directories and four levels below each skills root.
 
 ```sh
 ./prigh memory set style 'Use Australian English'
@@ -92,6 +94,10 @@ Set PRIGH_MCP_CONFIG to the absolute path of a trusted JSON file containing `{"m
 
 ## Review, approvals and long runs
 
+- Run `./prigh trees list` or `./prigh trees create BRANCH`. Creation prints a new checkout path under `$PRIGH_HOME/worktrees`. A new branch starts at HEAD. Existing local branches keep their history.
+- Run `./prigh forge issues OWNER/REPO`, `./prigh forge pulls OWNER/REPO 42` or `./prigh forge runs OWNER/REPO` for read-only JSON. GitHub is the default. For Forgejo set PRIGH_FORGE_KIND=forgejo and PRIGH_FORGE_URL to the trusted instance URL. PRIGH_FORGE_TOKEN is optional. List commands return one page.
+- Set PRIGH_MASK_BYTES to a positive byte threshold to omit larger tool results from earlier rounds in the same turn. The latest round stays visible to the model.
+- Set PRIGH_USAGE=1 for cumulative token counts on agent stderr. PRIGH_TOKEN_BUDGET sets a per-agent limit on reported input and output tokens. The current request can exceed it. The agent checks before starting a tool round or another request. Each delegated agent and goal continuation has its own limit. Both settings disable streaming. A budget also disables automatic summarisation.
 - Search the transcript in the browser, pin important messages and jump back to them. Forked conversations inherit pins.
 - Use `./prigh comment PATH LINE "review text"`, `./prigh comments` and `./prigh resolve ID` to track local review comments. Comments follow the repository and branch and show when the file changes.
 - In a standalone terminal, `/goal TEXT` runs until the model calls goal_complete or reaches the limit of 20 automatic continuations. Use `/goal` to inspect it and `/goal resume` to restart a stopped goal. Each continuation can incur provider charges. Use `/remind stop 2 TEXT` or `/remind every 3 TEXT` for repeated instructions. These settings are in memory.
@@ -103,4 +109,4 @@ Set PRIGH_MCP_CONFIG to the absolute path of a trusted JSON file containing `{"m
 
 Run `make test` for offline tests, then `bash browser-tests/run.sh` with Nix for the Chromium smoke test.
 
-This port does not yet reproduce the full Prigh application. See [the parity checklist](PARITY.md) for remaining work, including full TUI behaviour, OAuth, model-initiated shell jobs, remote tool hosts, multi-user access, Git hosting integrations and desktop computer use.
+This port does not yet reproduce the full Prigh application. See [the parity checklist](PARITY.md) for remaining work, including full TUI behaviour, OAuth, model-initiated shell jobs, remote tool hosts, multi-user access, Git hosting write actions and desktop computer use.

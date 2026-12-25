@@ -155,7 +155,7 @@ let list_sessions id cwd =
       reply id [("sessions", J.Array (L.map (fun pair -> match pair with | (_, info) -> info) sorted))]
     | _ -> error id "-32603" "Cannot list sessions"
 
-let load id cwd key =
+let open_session id cwd key with_history =
   let restore (_ : unit) =
     match read_session cwd key with
     | None -> error id "-32602" "Invalid session"
@@ -169,7 +169,9 @@ let load id cwd key =
           L.iter (chunk_update key kind) images
       in
       save key {cwd = cwd; history = L.rev history; active = None};
-      L.iter replay (L.filter_map decode history);
+      (match with_history with
+       | true -> L.iter replay (L.filter_map decode history)
+       | false -> ());
       reply id []
   in
   match Map.find String.compare sessions.* key with
@@ -335,10 +337,11 @@ let request id method_name params =
               ("agentCapabilities", J.Object [("loadSession", J.Bool true);
                 ("promptCapabilities", J.Object [("image", J.Bool true); ("audio", J.Bool false);
                   ("embeddedContext", J.Bool true)]);
-                ("sessionCapabilities", J.Object [("list", J.Object [])])]);
+                ("sessionCapabilities", J.Object [("list", J.Object []); ("resume", J.Object []);
+                                                   ("close", J.Object [])])]);
               ("authMethods", J.Array [])]
   | "authenticate" | "ping" -> reply id []
-  | "session/new" | "session/list" | "session/load" ->
+  | "session/new" | "session/list" | "session/load" | "session/resume" ->
     let select path =
       match workspace_path path with
       | Error _ -> invalid ()
@@ -346,7 +349,8 @@ let request id method_name params =
         match method_name, field "sessionId" params with
         | "session/new", _ -> create id cwd
         | "session/list", _ -> list_sessions id cwd
-        | "session/load", Some (J.Text key) -> load id cwd key
+        | "session/load", Some (J.Text key) -> open_session id cwd key true
+        | "session/resume", Some (J.Text key) -> open_session id cwd key false
         | _ -> invalid ()
     in
     (match field "cwd" params with
@@ -357,6 +361,13 @@ let request id method_name params =
     (match field "prompt" params with
      | Some (J.Array blocks) -> with_session params (fun key s -> prompt id key s blocks) invalid
      | _ -> invalid ())
+  | "session/close" ->
+    with_session params
+      (fun key s ->
+         cancel_turn key s;
+         sessions.* <- Map.remove String.compare sessions.* key;
+         reply id [])
+      invalid
   | "session/cancel" ->
     with_session params
       (fun key s ->

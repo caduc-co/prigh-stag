@@ -140,7 +140,12 @@ let anthropic _ =
   (event, fun _ -> J.Object [("content", J.Array (L.rev blocks.*))])
 
 let post url headers body receive =
-  let enabled = S.equal (env "PRIGH_STREAM") "1" in
+  let enabled =
+    match env "PRIGH_TOKEN_BUDGET", env "PRIGH_USAGE" with
+    | "", "1" -> false
+    | "", _ -> S.equal (env "PRIGH_STREAM") "1"
+    | _ -> false
+  in
   let payload =
     match enabled with
     | false -> body

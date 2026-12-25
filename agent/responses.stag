@@ -98,7 +98,7 @@ let response raw =
   let content = match text with "" -> J.Null | _ -> J.Text text in
   let msg = J.Object [("role", J.Text "assistant"); ("content", content);
     ("tool_calls", J.Array (L.map output_call calls))] in
-  Wire.Json.to_string (J.Object [("choices", J.Array [J.Object [("message", msg)]])])
+  Wire.Json.to_string (J.Object [("usage", field obj "usage"); ("choices", J.Array [J.Object [("message", msg)]])])
 
 let post url headers body receive =
   Stream.request url headers (payload body) false (fun _ -> false) (fun _ -> ())

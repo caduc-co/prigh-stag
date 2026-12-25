@@ -1,0 +1,75 @@
+module J = Serialization.Json
+module S = Core.String
+
+external env : string -> string = "agentEnv" [@@js]
+
+let report = S.equal (env "PRIGH_USAGE") "1"
+let fail msg =
+  prerr_endline msg;
+  exit 1
+
+let nonnegative raw =
+  match Core.Int.of_string raw with
+  | Some n -> (match Int.lt n 0 with true -> None | false -> Some n)
+  | None -> None
+
+let budget =
+  match env "PRIGH_TOKEN_BUDGET" with
+  | "" -> None
+  | raw ->
+    match nonnegative raw with
+    | Some n -> Some n
+    | None -> fail "PRIGH_TOKEN_BUDGET must be a non-negative integer"
+
+(* The agent process handles one turn, including all tool continuations. *)
+let inputs = Ptr.make 0
+let outputs = Ptr.make 0
+let total (_ : unit) = Int.add inputs.* outputs.*
+
+let field obj key =
+  match obj with
+  | J.Object fields -> Core.List.assoc S.equal key fields
+  | _ -> None
+
+let missing = Ptr.make false
+
+let tokens usage chat standard =
+  let value =
+    match field usage chat with
+    | None -> field usage standard
+    | v -> v
+  in
+  match value with
+  | Some (J.Number raw) -> nonnegative raw
+  | _ -> None
+
+let record reply =
+  match report, budget with
+  | false, None -> ()
+  | _ ->
+    match field reply "usage" with
+    | None -> missing.* <- true
+    | Some usage ->
+      let input = tokens usage "prompt_tokens" "input_tokens" in
+      let output = tokens usage "completion_tokens" "output_tokens" in
+      match input, output with
+      | Some i, Some o ->
+        inputs.* <- Int.add inputs.* i;
+        outputs.* <- Int.add outputs.* o;
+        (match report with
+         | false -> ()
+         | true ->
+           prerr_endline (S.concat "" ["Usage: input="; Int.to_string inputs.*;
+             " output="; Int.to_string outputs.*; " total="; Int.to_string (total ())]))
+      | _ -> missing.* <- true
+
+let check (_ : unit) =
+  match budget, missing.* with
+  | None, _ -> ()
+  | Some _, true -> fail "Missing provider token usage: cannot enforce PRIGH_TOKEN_BUDGET"
+  | Some limit, false ->
+    match Int.lt (total ()) limit with
+    | true -> ()
+    | false ->
+      fail (S.concat "" ["Token budget exhausted: "; Int.to_string (total ());
+        " used, limit "; Int.to_string limit])
