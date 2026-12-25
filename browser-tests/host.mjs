@@ -96,6 +96,7 @@ async function test() {
     let mode = 'ask'
     page.on('response', res => {
       if (mode === 'chat' && res.url().endsWith('/api/files') && res.status() === 403) return
+      if (mode === 'ask' && res.url().endsWith('/messages') && res.status() === 403) return
       if (res.status() >= 400) errors.push(new Error(res.status() + ' ' + res.url()))
     })
     async function startServer() {

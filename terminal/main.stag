@@ -113,13 +113,13 @@ let prompt history =
   match line_editor () with
   | false -> print_string "you › "; handle (read_line ())
   | true ->
-    let commands = "/diff /status /log /compact /new /quit /bg /jobs /output /kill /goal /remind /skills /skill:" in
+    let commands = "/diff /status /log /compact /new /quit /bg /jobs /output /input /eof /kill /goal /remind /skills /skill:" in
     ask_line commands (fun ok line -> match ok with true -> handle (Some line) | false -> handle None)
 
 let _ =
   match argv () with
   | [] ->
-    print_endline "Prigh   /diff   /status   /log   /bg   /jobs   /output   /kill   /goal   /remind   /compact   /new   /quit";
+    print_endline "Prigh   /diff   /status   /log   /bg   /jobs   /output   /input   /eof   /kill   /goal   /remind   /compact   /new   /quit";
     prompt []
   | Cons * ("--image", args) -> image_turn (L.append ["--image"] args) []
   | ["--sessions"] -> Web_client.list_sessions ()

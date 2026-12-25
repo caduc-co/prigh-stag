@@ -356,10 +356,11 @@ let main =
       | true -> ()
       | false ->
         put s;
+        (* Providers can recover from a denied tool call. Faux edits exit on denial. *)
         (match ok with
          | false ->
            (match approval.denied () with
-            | true -> error r 403 "Edit denied"
+            | true -> error r 403 "Edit denied. The proposed edit was not applied."
             | false -> error r 502 "Agent failed")
          | true ->
            let history = L.append messages [message "assistant" output] in

@@ -22,6 +22,8 @@ Run `./prigh` for an interactive terminal conversation or pass a prompt for one 
 
 ## Working with sessions
 
+Switching chats keeps up to ten unsent drafts and their attachments in the current tab. Reloading the page clears them.
+
 In the browser, filter sessions by title or reopen a chat with its `?session=ID` URL. Fork a session to explore another approach with a separate history. Both chats still use the same files. Stop cancels a running turn and drops its pending message. It cannot undo file changes already made.
 
 | Task | Command |
@@ -34,7 +36,7 @@ In the browser, filter sessions by title or reopen a chat with its `?session=ID`
 
 In a **standalone** interactive terminal, `/compact` asks the configured provider for a summary with workspace tools disabled. The summary replaces the in-memory conversation on success. A failed request leaves the conversation intact. This command requires a real provider.
 
-Use `/bg COMMAND` to run a Bash command in the workspace, `/jobs` to list jobs, `/output ID` to see recent output and `/kill ID` to stop one. These commands execute with your own account permissions, independently of the model’s access mode. The model cannot invoke them. Jobs belong to the current terminal.
+Use `/bg COMMAND` to run a Bash command in the workspace, `/jobs` to list jobs, `/output ID` to see recent output and `/kill ID` to stop one. These commands execute with your own account permissions, independently of the model’s access mode. The model cannot invoke them. Jobs belong to the current terminal. For an interactive command use `/bg -i COMMAND`, then `/input ID TEXT` to send a line and `/eof ID` to close input.
 
 ACP editors can use `session/load` to replay saved history, `session/resume` to continue without replay, and `session/close` to cancel a pending prompt and release the session while keeping its saved transcript.
 
@@ -96,6 +98,7 @@ Set PRIGH_MCP_CONFIG to the absolute path of a trusted JSON file containing `{"m
 
 - Run `./prigh trees list` or `./prigh trees create BRANCH`. Creation prints a new checkout path under `$PRIGH_HOME/worktrees`. A new branch starts at HEAD. Existing local branches keep their history.
 - Run `./prigh forge issues OWNER/REPO`, `./prigh forge pulls OWNER/REPO 42` or `./prigh forge runs OWNER/REPO` for read-only JSON. GitHub is the default. For Forgejo set PRIGH_FORGE_KIND=forgejo and PRIGH_FORGE_URL to the trusted instance URL. PRIGH_FORGE_TOKEN is optional. List commands return one page.
+- With PRIGH_FORGE_TOKEN set, `./prigh forge create-issue OWNER/REPO TITLE BODY` and `./prigh forge create-pull OWNER/REPO HEAD BASE TITLE BODY` publish immediately. Quote arguments containing spaces.
 - Set PRIGH_MASK_BYTES to a positive byte threshold to omit larger tool results from earlier rounds in the same turn. The latest round stays visible to the model.
 - Set PRIGH_USAGE=1 for cumulative token counts on agent stderr. PRIGH_TOKEN_BUDGET sets a per-agent limit on reported input and output tokens. The current request can exceed it. The agent checks before starting a tool round or another request. Each delegated agent and goal continuation has its own limit. Both settings disable streaming. A budget also disables automatic summarisation.
 - Search the transcript in the browser, pin important messages and jump back to them. Forked conversations inherit pins.
@@ -109,4 +112,4 @@ Set PRIGH_MCP_CONFIG to the absolute path of a trusted JSON file containing `{"m
 
 Run `make test` for offline tests, then `bash browser-tests/run.sh` with Nix for the Chromium smoke test.
 
-This port does not yet reproduce the full Prigh application. See [the parity checklist](PARITY.md) for remaining work, including full TUI behaviour, OAuth, model-initiated shell jobs, remote tool hosts, multi-user access, Git hosting write actions and desktop computer use.
+This port does not yet reproduce the full Prigh application. See [the parity checklist](PARITY.md) for remaining work, including full TUI behaviour, OAuth, model-initiated shell jobs, remote tool hosts, multi-user access, additional Git hosting actions and desktop computer use.

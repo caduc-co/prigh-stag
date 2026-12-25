@@ -8,9 +8,14 @@ import { fileURLToPath } from 'node:url'
 const cli = fileURLToPath(new URL('../dist/forge.mjs', import.meta.url))
 const calls = []
 let body, status = 200
-const server = createServer((req, res) => {
-  calls.push([req.method, req.url, req.headers.authorization])
-  if (status === 302 && req.url !== '/trap') res.setHeader('Location', '/trap')
+const server = createServer(async (req, res) => {
+  const call = [req.method, req.url, req.headers.authorization]
+  req.setEncoding('utf8')
+  let data = ''
+  for await (const chunk of req) data += chunk
+  if (req.method === 'POST') call.push(req.headers['content-type'], data)
+  calls.push(call)
+  if ([302, 307].includes(status) && req.url !== '/trap') res.setHeader('Location', '/trap')
   res.writeHead(req.url === '/trap' ? 200 : status)
   res.end(body)
 })
@@ -47,6 +52,39 @@ try {
       assert.deepEqual(JSON.parse(stdout), expected)
       assert.deepEqual(calls.splice(0), [['GET', root + path, fj ? 'token mock' : 'Bearer mock']])
     }
+
+    const title = 'Fix "café" 🦘'
+    const description = 'first\nsecond\\line'
+    const head = 'alice:feature/test'
+    const base = 'main'
+    for (const [args, path, payload, response] of [
+      [['create-issue', 'a/b.c', title, description], 'issues', { title, body: description }, issue],
+      [['create-pull', 'a/b.c', head, base, title, ''], 'pulls', { head, base, title, body: '' }, pull]
+    ]) {
+      delete env.PRIGH_FORGE_TOKEN
+      await assert.rejects(run(...args), /requires PRIGH_FORGE_TOKEN/)
+      env.PRIGH_FORGE_TOKEN = ' \t'
+      await assert.rejects(run(...args), /requires PRIGH_FORGE_TOKEN/)
+      assert.deepEqual(calls, [])
+      env.PRIGH_FORGE_TOKEN = 'mock'
+      status = 201
+      body = JSON.stringify(response)
+      assert.deepEqual(JSON.parse((await run(...args)).stdout), response)
+      const [call] = calls
+      assert.deepEqual(call.slice(0, 4), ['POST', root + path, fj ? 'token mock' : 'Bearer mock', 'application/json'])
+      assert.deepEqual(JSON.parse(call[4]), payload)
+      assert.equal(calls.splice(0).length, 1)
+      for (const [code, reply, error] of [
+        [307, '{}', /HTTP 307/], [422, '{}', /HTTP 422/],
+        [201, 'bad', /Invalid forge JSON/], [201, '[]', /Expected forge details/]
+      ]) {
+        status = code
+        body = reply
+        await assert.rejects(run(...args), error)
+        assert.deepEqual(calls.splice(0), [call])
+      }
+    }
+    status = 200
   }
   env.PRIGH_FORGE_URL = url + '/api/v1/'
   status = 302
@@ -60,7 +98,9 @@ try {
   body = 'bad'
   await assert.rejects(run('issues', 'o/r'), /Invalid forge JSON/)
   calls.pop()
-  for (const args of [['issues', '../r'], ['runs', 'a/b', '0'], ['pulls', 'a/b', '1?'], ['edit', 'a/b']]) {
+  for (const args of [['issues', '../r'], ['runs', 'a/b', '0'], ['pulls', 'a/b', '1?'], ['edit', 'a/b'],
+    ['create-issue', 'o/r', 'title'], ['create-pull', 'o/r', 'head', 'base', 'title'],
+    ['create-issue', '../r', 'title', 'body']]) {
     await assert.rejects(run(...args), /Usage/)
   }
   env.PRIGH_FORGE_URL = 'http://192.0.2.1'

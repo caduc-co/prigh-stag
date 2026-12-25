@@ -84,7 +84,7 @@ try {
       }
     }
     if (process.env.PRIGH_APPROVAL_FD !== '4' || 'PRIGH_INTERACTIVE' in process.env) process.exit(1)
-    if (text === 'edit example before => after') {
+    async function ask() {
       const id = randomUUID()
       const preview = 'example 🌏\\n-before\\n+after'
       const data = Buffer.from(JSON.stringify({id,preview})+'\\n')
@@ -100,7 +100,11 @@ try {
       } while (!line.endsWith('\\n'))
       const reply = JSON.parse(line)
       if (reply.id !== id || typeof reply.allow !== 'boolean') process.exit(1)
-      console.log(reply.allow ? 'allowed' : 'denied')
+      return reply.allow
+    }
+    if (text === 'retry' && await ask()) process.exit(1)
+    if (text === 'edit example before => after' || text === 'retry') {
+      console.log(await ask() ? 'allowed' : 'denied')
       process.exit(0)
     }
     if (text === 'broken') {
@@ -287,15 +291,18 @@ try {
   await start(undefined,'ask')
   assert.equal(await environment(saved),'anthropic,default,ask,1')
   const decide = (id,allow,status=200) => api('POST',saved+'/approval',{allow,id},status)
+  async function pendingApproval() {
+    for (let i=0;i<200;i++) {
+      const state = await readCopy()
+      if (state.approval) return state
+      await new Promise(resolve => setTimeout(resolve,10))
+    }
+    assert.fail('Missing approval')
+  }
   let previous = session.id
   for (const allow of [false,null,true]) {
     const turn = api('POST',saved+'/messages',{content:'edit example before => after'},allow === null ? 409 : 200)
-    let state
-    for (let i=0;i<200;i++) {
-      state = await readCopy()
-      if (state.approval) break
-      await new Promise(resolve => setTimeout(resolve,10))
-    }
+    const state = await pendingApproval()
     assert.equal(state.busy,true)
     assert.equal(state.partial,'draft 🌏\n')
     const {id,preview} = state.approval
@@ -312,6 +319,10 @@ try {
     assert.ok(!('approval' in await readCopy()))
     previous = id
   }
+  const retry = api('POST',saved+'/messages',{content:'retry'},200)
+  await decide((await pendingApproval()).approval.id,false)
+  await decide((await pendingApproval()).approval.id,true)
+  assert.equal((await retry).messages.at(-1).content,'allowed')
   await api('POST',saved+'/messages',{content:'broken'},502)
   await stop()
   await start(undefined,'auto-edit',true)
@@ -369,6 +380,31 @@ try {
   await start()
   assert.deepEqual((await api('GET',photo,undefined,200)).messages.at(-2),
     {role:'user',content:'pictures',images})
+  await stop()
+
+  // Use the built agent with its real approval channel and filesystem bindings.
+  rmSync(dist + '/agent.mjs')
+  symlinkSync(resolve('dist/agent.mjs'), dist + '/agent.mjs')
+  await start(undefined,'ask')
+  const example = home + '/example'
+  writeFileSync(example,'before')
+  const original = await readCopy()
+  const edit = status => api('POST',saved+'/messages',{content:'edit example before => after'},status)
+  for (const allow of [false,true]) {
+    const turn = edit(allow ? 200 : 403)
+    const {approval} = await pendingApproval()
+    assert.match(approval.preview,/example/)
+    assert.equal(readFileSync(example,'utf8'),'before')
+    await decide(approval.id,allow)
+    const response = await turn
+    if (!allow) {
+      assert.deepEqual(response,{error:'Edit denied. The proposed edit was not applied.'})
+      assert.deepEqual(await readCopy(),original)
+      assert.equal(readFileSync(example,'utf8'),'before')
+    }
+  }
+  assert.equal(readFileSync(example,'utf8'),'after')
+  assert.deepEqual(await edit(502),{error:'Agent failed'})
   console.log('Server checks passed')
 } finally {
   probe.close()

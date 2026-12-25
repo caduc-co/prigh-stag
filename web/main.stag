@@ -174,6 +174,33 @@ let controls (_ : unit) =
   hide "attachments" pending.*;
   disable "send" (match S.strip (input ()), reading.* with "", _ -> true | _, 0 -> (match loading () with true -> true | false -> locked) | _ -> true)
 
+let draft_epoch = Ptr.make 0
+let drafts = Ptr.make []
+
+(* Unsent text and images belong to one chat and never leave this tab. *)
+let switch_draft id =
+  match selected.*, S.equal selected.* id with
+  | "", _ | _, true -> ()
+  | old, false ->
+    draft_epoch.* <- Int.succ draft_epoch.*;
+    reading.* <- 0;
+    let previous = L.assoc S.equal id drafts.* in
+    let rest = L.filter (fun pair ->
+      match pair with (key, _) -> Bool.not (L.mem S.equal key [old; id])) drafts.* in
+    drafts.* <- (match input (), images.* with
+      | "", [] -> rest
+      | text, pics -> L.take 10 (L.append [(old, (text, pics))] rest));
+    match previous with
+    | None -> fill ""; clear_images ()
+    | Some (text, pics) ->
+      fill text;
+      images.* <- pics;
+      total.* <- 0;
+      L.iter (fun item -> match item with
+        | J.Text url -> total.* <- Int.add total.* (image_size url)
+        | _ -> ()) pics;
+      draw_images ()
+
 let add_image read_image mime bytes =
   match pending.*, L.mem S.equal mime ["image/png"; "image/jpeg"],
         Int.lt (Int.add reading.* (L.length images.*)) 3, Int.le (Int.add total.* bytes) limit with
@@ -183,7 +210,11 @@ let add_image read_image mime bytes =
     total.* <- Int.add total.* bytes;
     reading.* <- Int.succ reading.*;
     controls ();
+    let epoch = draft_epoch.* in
     read_image (fun url ->
+      match Int.equal epoch draft_epoch.* with
+      | false -> ()
+      | true ->
       reading.* <- Int.sub reading.* 1;
       (match Int.gt bytes 0, Int.equal bytes (image_size url) with
        | true, true -> images.* <- L.append images.* [J.Text url]; draw_images ()
@@ -442,6 +473,7 @@ let reset id =
   invalidate ();
   dialog false;
   show_settings J.Null;
+  switch_draft id;
   select id;
   hide "pins" true;
   target.* <- "";
@@ -490,6 +522,11 @@ let poll (_ : unit) =
            (match xs with
             | Cons *(obj, _) -> reset (get "id" obj); polling.* <- true
             | [] -> (match selected.* with "" -> () | _ -> reset "")));
+        drafts.* <- L.filter (fun pair ->
+          match pair with (id, _) ->
+            match L.find (fun obj -> S.equal (get "id" obj) id) xs with
+            | None -> false
+            | Some _ -> true) drafts.*;
         sessions xs;
         (match selected.* with
          | "" -> complete ()

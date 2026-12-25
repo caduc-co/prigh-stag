@@ -3,11 +3,13 @@ module S = Core.String
 module L = Core.List
 
 external env : string -> string = "forgeEnv" [@@js]
-external get : string -> string -> string -> (result[string, string] -> unit) -> unit = "forgeGet" [@@js]
+external send : string -> string -> string -> string -> string -> (result[string, string] -> unit) -> unit = "forgeSend" [@@js]
 
 let fail msg = prerr_endline msg; exit 1
 let usage (_ : unit) =
   prerr_endline "Usage: node dist/forge.mjs issues|pulls|runs OWNER/REPO [NUMBER]";
+  prerr_endline "       node dist/forge.mjs create-issue OWNER/REPO TITLE BODY";
+  prerr_endline "       node dist/forge.mjs create-pull OWNER/REPO HEAD BASE TITLE BODY";
   exit 2
 
 let component name =
@@ -55,7 +57,7 @@ let select forgejo command number value =
        | _ -> value)
     | _ -> fail "Expected forge details"
 
-let request command repo number =
+let request command repo number payload =
   let forgejo =
     match env "PRIGH_FORGE_KIND" with
     | "" | "github" -> false
@@ -90,25 +92,44 @@ let request command repo number =
     | Ok data ->
       match J.parse data with
       | Error _ -> fail "Invalid forge JSON"
-      | Ok value -> print_endline (J.to_string (select forgejo command number value))
+      | Ok value ->
+        let output =
+          match payload, value with
+          | None, _ -> select forgejo command number value
+          | Some _, J.Object _ -> value
+          | _ -> fail "Expected forge details"
+        in
+        print_endline (J.to_string output)
   in
-  get root path scheme receive
+  match payload with
+  | None -> send root path scheme "GET" "" receive
+  | Some value ->
+    let blank c = match c with ' ' | '\t' | '\r' | '\n' -> true | _ -> false in
+    match S.for_all blank (env "PRIGH_FORGE_TOKEN") with
+    | true -> fail "Creation requires PRIGH_FORGE_TOKEN"
+    | false -> send root path scheme "POST" (J.to_string value) receive
 
 let main : unit =
   let args =
     match argv () with
-    | [command; repo] -> (command, repo, "")
+    | ["create-issue"; repo; title; body] ->
+      ("issues", repo, "", Some (J.Object [("title", J.Text title); ("body", J.Text body)]))
+    | ["create-pull"; repo; head; base; title; body] ->
+      ("pulls", repo, "", Some (J.Object [
+        ("head", J.Text head); ("base", J.Text base);
+        ("title", J.Text title); ("body", J.Text body)]))
+    | [command; repo] -> (command, repo, "", None)
     | [command; repo; number] ->
       (match S.starts_with "0" number, S.for_all Core.Char.is_digit number, number with
        | _, _, "" -> usage ()
-       | false, true, _ -> (command, repo, number)
+       | false, true, _ -> (command, repo, number, None)
        | _ -> usage ())
     | _ -> usage ()
   in
-  match args with (command, repo, number) ->
+  match args with (command, repo, number, payload) ->
   match S.split_on_char '/' repo with
   | [owner; name] ->
     (match component owner, component name with
-     | true, true -> request command repo number
+     | true, true -> request command repo number payload
      | _ -> usage ())
   | _ -> usage ()

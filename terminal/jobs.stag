@@ -1,7 +1,9 @@
 module S = Core.String
 module L = Core.List
 
-external start : string -> string -> bool = "startJob" [@@js]
+external start : string -> string -> bool -> bool = "startJob" [@@js]
+external write_input : string -> string -> string = "writeJobInput" [@@js]
+external close_input : string -> bool = "closeJobInput" [@@js]
 external status : string -> string = "jobStatus" [@@js]
 external output : string -> string = "jobOutput" [@@js]
 external stop : string -> bool = "stopJob" [@@js]
@@ -15,37 +17,69 @@ let show row =
   | (id, command) ->
   display (S.concat "" ["["; id; "] "; status id; "  "; command])
 
-let launch command =
+let split_word line =
+  let rest = S.drop_while (fun c -> Bool.not (Core.Char.is_whitespace c)) line in
+  let word = S.drop_suffix line (S.length rest) in
+  match rest with
+  | "" -> (word, "")
+  | _ -> (word, S.drop_prefix rest 1)
+
+let launch command interactive =
   let id = Int.to_string (Int.add 1 (L.length jobs.*)) in
-  match start id command with
+  match start id command interactive with
   | true ->
     jobs.* <- L.append [(id, command)] jobs.*;
     display (S.concat "" ["["; id; "] started"])
   | false -> display "Could not start job"
 
-let with_job verb id =
+let send_input id text =
+  match status id with
+  | "running" ->
+    (match write_input id (S.append text "\n") with
+     | "ok" -> display (S.concat "" ["["; id; "] input sent"])
+     | "full" -> display "Job stdin full, try again later"
+     | "long" -> display "Input line too long"
+     | _ -> display "Job stdin closed or unavailable (start with /bg -i CMD)")
+  | _ -> display "Job already finished"
+
+let usage verb =
+  match verb with
+  | "/input" -> display "Usage: /input ID TEXT"
+  | _ -> display (S.concat " " ["Usage:"; verb; "ID"])
+
+let with_job verb id text =
   match S.is_empty id, S.for_all Core.Char.is_digit id with
   | false, true ->
     (match L.assoc S.equal id jobs.* with
      | None -> display (S.append "No such job: " id)
      | Some command ->
        match verb with
+       | "/input" -> send_input id text
+       | "/eof" ->
+         (match status id with
+          | "running" ->
+            (match close_input id with
+             | true -> display (S.concat "" ["["; id; "] stdin closed"])
+             | false -> display "Job stdin already closed or unavailable")
+          | _ -> display "Job already finished")
        | "/output" -> show (id, command); display (output id)
        | _ ->
          match stop id with
          | true -> show (id, command)
          | false -> display "Job already finished or could not be stopped")
-  | _ -> display (S.concat " " ["Usage:"; verb; "ID"])
+  | _ -> usage verb
 
 let handle line =
-  let rest = S.drop_while (fun c -> Bool.not (Core.Char.is_whitespace c)) line in
-  let verb = S.drop_suffix line (S.length rest) in
+  match split_word line with
+  | (verb, rest) ->
   let arg = S.strip rest in
   match verb with
   | "/bg" ->
-    (match arg with
-     | "" -> display "Usage: /bg CMD"
-     | _ -> launch arg);
+    (match split_word arg with
+     | ("", _) -> display "Usage: /bg [-i] CMD"
+     | ("-i", "") -> display "Usage: /bg -i CMD"
+     | ("-i", command) -> launch (S.strip command) true
+     | _ -> launch arg false);
     true
   | "/jobs" ->
     (match arg, jobs.* with
@@ -53,8 +87,14 @@ let handle line =
      | "", rows -> L.iter show (L.rev rows)
      | _, _ -> display "Usage: /jobs");
     true
-  | "/output" -> with_job verb arg; true
-  | "/kill" -> with_job verb arg; true
+  | "/input" ->
+    (match split_word (S.drop_while Core.Char.is_whitespace rest) with
+     | (_, "") -> usage verb
+     | (id, text) -> with_job verb id text);
+    true
+  | "/eof" -> with_job verb arg ""; true
+  | "/output" -> with_job verb arg ""; true
+  | "/kill" -> with_job verb arg ""; true
   | _ -> false
 
 let close (_ : unit) =

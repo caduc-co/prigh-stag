@@ -143,6 +143,10 @@ let check_approval _unit =
   click "#deny";
   hidden "#approval" "Allow";
   hidden "#busy" "Prigh";
+  request_edit ();
+  click "#deny";
+  visible "#error" "Edit denied";
+  visible "#send:enabled" "";
   send "read example" "<proof> & before";
   request_edit ();
   click "#approve";
@@ -159,6 +163,16 @@ let check_attachments _unit =
   upload_image ();
   visible "#attachments img" "";
   visible "#send:disabled" "";
+  rename "Draft proof";
+  fill "#draft" "unsent proof";
+  click "#new";
+  visible "#sessions [aria-current=false]" "Draft proof";
+  hidden "#attachments img" "";
+  visible "#send:disabled" "";
+  click "#sessions button:has-text('Draft proof')";
+  visible "#attachments img" "";
+  visible "#send:enabled" "";
+  fill "#draft" "";
   click "#files";
   click "#entries [data-value='excerpt.txt']";
   visible "#source" "2  <sample> & proof";
