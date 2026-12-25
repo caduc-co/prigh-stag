@@ -1,0 +1,52 @@
+module J = Serialization.Json
+module S = Core.String
+module L = Core.List
+
+external load : string -> string = "agentRules" [@@js]
+
+let stronger a b =
+  match a, b with
+  | "deny", _ | _, "deny" -> "deny"
+  | "ask", _ | _, "ask" -> "ask"
+  | "allow", _ | _, "allow" -> "allow"
+  | _ -> "default"
+
+let invalid part =
+  match part with
+  | "" | "." | ".." -> true
+  | _ -> S.contains part '*'
+
+let check path action current item =
+  match item with
+  | J.Text "**" -> stronger current action
+  | J.Text pattern ->
+    let tree = S.ends_with "/**" pattern in
+    let base = match tree with true -> S.drop_suffix pattern 3 | false -> pattern in
+    (match L.exists invalid (S.split_on_char '/' base) with
+     | true -> "deny"
+     | false ->
+       let matches =
+         match tree with
+         | true -> S.starts_with (S.append base "/") path
+         | false -> S.equal base path
+       in
+       match matches with true -> stronger current action | false -> current)
+  | _ -> "deny"
+
+let group path current field =
+  match field with
+  | (action, J.Array items) ->
+    (match action with
+     | "deny" | "ask" | "allow" -> L.fold_left (check path action) current items
+     | _ -> "deny")
+  | _ -> "deny"
+
+let policy path =
+  match J.parse (load path) with
+  | Ok (J.Object fields) ->
+    let keep part = match part with "" | "." -> false | _ -> true in
+    let parts = L.filter keep (S.split_on_char '/' path) in
+    (match S.starts_with "/" path, L.mem S.equal ".." parts with
+     | false, false -> L.fold_left (group (S.concat "/" parts)) "default" fields
+     | _ -> "deny")
+  | _ -> "deny"

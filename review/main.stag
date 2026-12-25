@@ -2,8 +2,121 @@ external git : array[string] -> bool -> int = "reviewGit" [@@js]
 
 let run args = exit (git args false)
 
+module J = Serialization.Json
+module S = Core.String
+module L = Core.List
+
+external capture : array[string] -> string = "reviewCapture" [@@js]
+external hash : string -> string = "reviewHash" [@@js]
+external uuid : unit -> string = "reviewId" [@@js]
+external relative : string -> string -> string = "reviewRelative" [@@js]
+external read : string -> string -> string = "reviewRead" [@@js]
+external load : string -> bool -> string = "reviewLoad" [@@js]
+external save : string -> unit = "reviewSave" [@@js]
+
+let fail msg = prerr_endline msg; exit 1
+
+let scope (_ : unit) =
+  let root = capture [|"rev-parse"; "--show-toplevel"|] in
+  (match root with "" -> fail "Expected a Git working tree" | _ -> ());
+  let repo = capture [|"rev-parse"; "--path-format=absolute"; "--git-common-dir"|] in
+  (match repo with "" -> fail "Cannot identify repository" | _ -> ());
+  let branch =
+    match capture [|"symbolic-ref"; "-q"; "HEAD"|] with
+    | "" ->
+      (match capture [|"rev-parse"; "--verify"; "HEAD"|] with
+       | "" -> fail "Cannot identify HEAD"
+       | commit -> commit)
+    | name -> name
+  in
+  (root, hash (J.to_string (J.Array [J.Text repo; J.Text branch])))
+
+let number line =
+  match Core.Int.of_string line with
+  | Some n ->
+    (match Int.gt n 0, S.equal line (Core.Int.to_string n) with
+     | true, true -> n
+     | _ -> fail "Expected a positive line number")
+  | None -> fail "Expected a positive line number"
+
+let anchor data line =
+  let find n lines =
+    match lines with
+    | [] | [""] -> None
+    | Cons *(s, rest) ->
+      match n with 1 -> Some (hash s) | _ -> find (Core.Int.pred n) rest
+  in
+  find (number line) (S.split_on_char '\n' (S.drop_prefix data 1))
+
+let decode value =
+  match value with
+  | J.Array [J.Text id; J.Text path; J.Text line; J.Text body; J.Text at; J.Text file; J.Bool resolved] ->
+    (id, path, line, body, at, file, resolved)
+  | _ -> fail "Invalid review data"
+
+let write comments =
+  let encode item = match item with | (id, path, line, body, at, file, resolved) ->
+    J.Array [J.Text id; J.Text path; J.Text line; J.Text body; J.Text at; J.Text file; J.Bool resolved]
+  in
+  save (J.to_string (J.Array (L.map encode comments)))
+
+let show root item =
+  match item with | (id, path, line, body, at, file, resolved) ->
+  let state = match resolved with true -> "resolved" | false -> "open" in
+  let change =
+    match read root path with
+    | "" -> " stale (file unavailable)"
+    | data ->
+      match S.equal (hash data) file with
+      | true -> ""
+      | false ->
+        (match anchor data line with
+         | None -> " stale (line missing)"
+         | Some current ->
+           match S.equal current at with true -> " (file changed)" | false -> " stale (line changed)")
+  in
+  print_endline (S.concat "" [id; " "; state; change; " "; path; ":"; line; " "; body])
+
+let review args =
+  match scope () with | (root, key) ->
+  let edit = match args with ["comments"] -> false | _ -> true in
+  let comments =
+    match J.parse (load key edit) with
+    | Ok (J.Array values) -> L.map decode values
+    | _ -> fail "Invalid review data"
+  in
+  match args with
+  | ["comments"] -> L.iter (show root) comments
+  | ["comment"; name; line; body] ->
+    (match S.strip body with "" -> fail "Expected comment text" | _ -> ());
+    let path = relative root name in
+    (match path, S.starts_with "../" path with
+     | "..", _ | _, true -> fail "Path outside repository"
+     | _ -> ());
+    let data = read root path in
+    (match data with "" -> fail "Expected a readable text file in the repository" | _ -> ());
+    (match anchor data line with
+     | None -> fail "Line outside file"
+     | Some at ->
+       let id = uuid () in
+       write (L.append comments [(id, path, line, body, at, hash data, false)]);
+       print_endline id)
+  | ["resolve"; target] ->
+    let matches item = match item with | (id, _, _, _, _, _, _) -> S.equal id target in
+    let resolve item = match item with | (id, path, line, body, at, file, _) ->
+      match matches item with
+      | true -> (id, path, line, body, at, file, true)
+      | false -> item
+    in
+    (match L.filter matches comments with
+     | [] -> fail "Unknown review comment"
+     | _ -> write (L.map resolve comments); print_endline (S.append "Resolved " target))
+  | _ -> exit 2
+
 let main : unit =
-  match argv () with
+  let args = argv () in
+  match args with
+  | ["comment"; _; _; _] | ["comments"] | ["resolve"; _] -> review args
   | Cons *("status", []) -> run [|"status"; "--short"|]
   | Cons *("log", []) -> run [|"log"; "--oneline"; "-20"|]
   | Cons *("diff", []) ->
@@ -15,5 +128,5 @@ let main : unit =
         | 0 -> run [|"diff"; "--no-ext-diff"; "--no-textconv"; "--"|]
         | code -> exit code))
   | _ ->
-    prerr_endline "Usage: node dist/review.mjs diff|status|log";
+    prerr_endline "Usage: node dist/review.mjs diff|status|log|comment PATH LINE TEXT|comments|resolve ID";
     exit 2

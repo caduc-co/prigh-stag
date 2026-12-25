@@ -11,6 +11,10 @@ const dist = resolve(process.argv[1], '..')
 const bytes = s => Buffer.from(s, 'latin1')
 const file = id => join(root, id + '.json')
 
+// Fold ASCII only so offsets still address the original UTF-8 bytes.
+export const indexOfFolded = (text, lower) =>
+  BigInt(text.replace(/[A-Z]/g, c => c.toLowerCase()).indexOf(lower))
+
 export const newId = () => randomUUID()
 export const asset = name => readFileSync(join(dist, name), 'latin1')
 export function loadSessions(add) {

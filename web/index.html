@@ -19,6 +19,12 @@
   <button id="temporary" data-action="temporary" title="Kept in memory until the server stops">New temporary chat</button>
   <h2>Sessions</h2>
   <input id="filter" type="search" aria-label="Filter sessions" aria-controls="sessions" placeholder="Filter sessions">
+  <form id="search-form" role="search">
+    <input type="search" id="search" placeholder="Search transcripts" aria-label="Search transcripts and titles" aria-controls="results">
+    <button type="submit">Search</button>
+  </form>
+  <div id="search-status" role="status"></div>
+  <nav id="results" aria-label="Search results" hidden></nav>
   <nav id="sessions" aria-label="Sessions"></nav>
   <div class="connection"><i id="dot"></i><span id="status">Connecting…</span></div>
 </aside>
@@ -28,13 +34,14 @@
     <button id="menu" data-action="menu" aria-label="Toggle sessions" aria-controls="sidebar">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></svg>
     </button>
-    <strong id="title">New session</strong>
+    <strong id="title" tabindex="-1">New session</strong>
     <button id="rename" data-action="rename" disabled aria-label="Rename session">Rename</button>
     <button id="fork" data-action="fork" disabled aria-label="Fork session">Fork</button>
     <button id="delete" data-action="delete" disabled aria-label="Delete session" title="Delete session">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
     </button>
   </header>
+  <div id="pins" role="navigation" aria-label="Pinned messages" hidden></div>
   <section id="scroll">
     <div id="welcome">
       <svg><use href="#mark"/></svg>
@@ -145,6 +152,11 @@ globalThis.__stag_externals = {
   dialog: open => open ? el('preferences').showModal() : el('preferences').close(),
   input: () => bytes(draft.value),
   fill(s) { draft.value = str(s); resize() },
+  reveal(id) {
+    const target = el(id)
+    target?.focus({preventScroll:true})
+    target?.scrollIntoView({block:'center'})
+  },
   focusInput: () => draft.focus(),
   bind(action, key, tick) {
     document.addEventListener('click', e => {
@@ -158,11 +170,13 @@ globalThis.__stag_externals = {
     })
     el('settings-form').onsubmit = e => { e.preventDefault(); action('save','') }
     el('composer').onsubmit = e => { e.preventDefault(); action('send','') }
+    el('search-form').onsubmit = e => { e.preventDefault(); action('search','') }
+    el('search').oninput = () => action('clear-search','')
     el('filter').oninput = e => action('filter', bytes(e.target.value))
     draft.oninput = () => { resize(); action('input','') }
     document.addEventListener('keydown', e => {
       if (el('preferences').open) return
-      if (e.target === el('filter') && e.key !== 'Escape') return
+      if (e.target.matches('input[type=search]') && e.key !== 'Escape') return
       if (!e.isComposing && !e.altKey && key(e.key, e.ctrlKey || e.metaKey, e.shiftKey, e.target === draft))
         e.preventDefault()
     })

@@ -1,0 +1,131 @@
+module S = Core.String
+module L = Core.List
+external display : string -> unit = "displayReply" [@@js]
+
+let cap = 20
+let goal = Ptr.make ""
+let status = Ptr.make ""
+let turns = Ptr.make 0
+let serial = Ptr.make 0
+
+type trigger = Stop of int | Every of int
+type reminder = { name : string; text : string; trigger : trigger; since : int }
+let reminders = Ptr.make []
+
+let reset (_ : unit) =
+  goal.* <- "";
+  turns.* <- 0;
+  serial.* <- 0;
+  reminders.* <- []
+
+let split line =
+  let rest = S.drop_while (fun c -> Bool.not (Core.Char.is_whitespace c)) line in
+  (S.drop_suffix line (S.length rest), S.strip rest)
+
+let describe r =
+  let when_due = match r.trigger with
+    | Stop n -> S.append "stop " (Int.to_string n)
+    | Every n -> S.append "every " (Int.to_string n)
+  in
+  S.concat " " [r.name; when_due; r.text]
+
+let add trigger text =
+  serial.* <- Int.add serial.* 1;
+  let r = { name = S.append "r" (Int.to_string serial.*); text = text; trigger = trigger; since = turns.* } in
+  reminders.* <- L.append [r] reminders.*;
+  display (S.append "Added reminder " (describe r))
+
+let usage (_ : unit) = display "Usage: /remind [stop [N] TEXT | every N TEXT | rm NAME | off]"
+
+let remind arg =
+  match split arg with
+  | ("", _) ->
+    (match reminders.* with
+     | [] -> display "No reminders"; usage ()
+     | rows -> L.iter (fun r -> display (describe r)) (L.rev rows))
+  | ("off", "") -> reminders.* <- []; display "Reminders cleared"
+  | ("rm", "") -> usage ()
+  | ("rm", name) ->
+    let keep = L.filter (fun r -> Bool.not (S.equal name r.name)) reminders.* in
+    (match Int.equal (L.length keep) (L.length reminders.*) with
+     | true -> display (S.append "No reminder " name)
+     | false -> reminders.* <- keep; display (S.append "Removed reminder " name))
+  | (kind, rest) ->
+    match split rest with
+    | (word, text) ->
+    match kind, word, S.for_all Core.Char.is_digit word with
+    | _, "", _ -> usage ()
+    | "stop", _, false -> add (Stop 3) rest
+    | _, _, false -> usage ()
+    | _, _, true ->
+      match Core.Int.of_string word, text with
+      | None, _ -> usage ()
+      | _, "" -> usage ()
+      | Some n, _ ->
+        match kind, Int.gt n 0 with
+        | "stop", true -> add (Stop n) text
+        | "every", true -> add (Every n) text
+        | _, _ -> usage ()
+
+let goal_message count =
+  let title = match count with
+    | 0 -> "[prigh goal]"
+    | _ -> S.concat "" ["[prigh goal: continuation "; Int.to_string count; " of "; Int.to_string cap; "]"]
+  in
+  S.concat "\n" [title; "Work on this goal until it is fully achieved:"; "<goal>"; goal.*; "</goal>";
+    "Check current evidence. Once every requirement is verified, call goal_complete with a short summary."]
+
+let handle line =
+  match split line with
+  | ("/remind", arg) -> remind arg; None
+  | ("/goal", arg) ->
+    (match arg, goal.* with
+     | "off", _ -> goal.* <- ""; display "Goal cleared"; None
+     | "", "" -> display "No goal. Use /goal TEXT"; None
+     | "", text -> display (S.concat " " ["Goal"; status.*; text]); None
+     | "resume", "" -> display "No goal to resume"; None
+     | "resume", _ -> Some (true, goal_message 0)
+     | text, _ -> goal.* <- text; Some (true, goal_message 0))
+  | _ -> Some (false, line)
+
+let stop reason =
+  status.* <- S.append "stopped " reason;
+  display "Goal stopped. Use /goal resume to continue."
+
+let reminder_message r =
+  S.concat "" ["[prigh reminder: "; r.name; "] "; r.text]
+
+(* Periodic reminders accompany the next scheduled request after N successes. *)
+let prepare line =
+  let due r =
+    match r.trigger with
+    | Stop _ -> None
+    | Every n ->
+      let elapsed = Int.sub turns.* r.since in
+      match Int.gt elapsed 0, Int.equal (Int.mul n (Int.div elapsed n)) elapsed with
+      | true, true -> Some (reminder_message r)
+      | _, _ -> None
+  in
+  S.concat "\n" (L.append [line] (L.filter_map due (L.rev reminders.*)))
+
+let next active count reply =
+  turns.* <- Int.add turns.* 1;
+  match active, S.starts_with "[goal_complete]" reply with
+  | true, true -> status.* <- S.append "done " reply; None
+  | _, _ ->
+    let on_stop r = match r.trigger with
+      | Every _ -> None
+      | Stop n ->
+        match Int.lt count n with
+        | true -> Some (reminder_message r)
+        | false -> None
+    in
+    let notes = L.filter_map on_stop (L.rev reminders.*) in
+    match active, notes, Int.lt count cap with
+    | false, [], _ -> None
+    | _, _, false ->
+      display "Automatic continuation limit reached.";
+      (match active with true -> stop "(limit)" | false -> ());
+      None
+    | true, _, true -> Some (S.concat "\n" (L.append [goal_message (Int.add count 1)] notes))
+    | false, _, true -> Some (S.concat "\n" notes)

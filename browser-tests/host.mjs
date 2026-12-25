@@ -43,6 +43,14 @@ export function rememberSession(name) {
 export function visitSession(name) {
   steps.push(page => page.goto(new URL('/?session=' + encodeURIComponent(ids.get(name)), page.url()).href))
 }
+export function restart() {
+  steps.push(async (page, restartServer) => {
+    const query = new URL(page.url()).search
+    await page.goto('about:blank')
+    const origin = await restartServer()
+    await page.goto(origin + '/' + query)
+  })
+}
 export function reload() { steps.push(page => page.reload()) }
 
 async function test() {
@@ -58,32 +66,40 @@ async function test() {
     page.on('response', res => {
       if (res.status() >= 400) errors.push(new Error(res.status() + ' ' + res.url()))
     })
-    server = spawn('./prigh', ['-web'], {
-      env: { ...process.env, PORT: '0', PRIGH_FAUX: '1', PRIGH_HOME: home, PRIGH_WORKSPACE: home },
-      stdio: ['ignore', 'pipe', 'pipe']
-    })
-    closed = new Promise(resolve => server.once('close', resolve))
-    const origin = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('No server URL reported')), 10000)
-      server.once('error', reject)
-      closed.then(code => {
-        clearTimeout(timer)
-        reject(new Error('Server exited with code ' + code))
+    async function startServer() {
+      server = spawn('./prigh', ['-web'], {
+        env: { ...process.env, PORT: '0', PRIGH_FAUX: '1', PRIGH_HOME: home, PRIGH_WORKSPACE: home },
+        stdio: ['ignore', 'pipe', 'pipe']
       })
-      for (const input of [server.stdout, server.stderr]) {
-        createInterface({ input }).on('line', line => {
-          console.log(line)
-          const url = line.match(/http:\/\/(?:127\.0\.0\.1|localhost):\d+/)
-          if (url) {
-            clearTimeout(timer)
-            resolve(url[0])
-          }
+      closed = new Promise(resolve => server.once('close', resolve))
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('No server URL reported')), 10000)
+        server.once('error', reject)
+        closed.then(code => {
+          clearTimeout(timer)
+          reject(new Error('Server exited with code ' + code))
         })
-      }
-    })
+        for (const input of [server.stdout, server.stderr]) {
+          createInterface({ input }).on('line', line => {
+            console.log(line)
+            const url = line.match(/http:\/\/(?:127\.0\.0\.1|localhost):\d+/)
+            if (url) {
+              clearTimeout(timer)
+              resolve(url[0])
+            }
+          })
+        }
+      })
+    }
+    const origin = await startServer()
     await page.goto(origin)
     try {
-      for (const step of steps) await step(page)
+      const restartServer = async () => {
+        server.kill()
+        await closed
+        return startServer()
+      }
+      for (const step of steps) await step(page, restartServer)
     } catch (error) {
       console.error(await page.locator('body').innerText(), errors)
       throw error

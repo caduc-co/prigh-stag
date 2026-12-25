@@ -76,8 +76,17 @@ The delegate command runs up to six read-only tasks concurrently and returns rep
 
 Set PRIGH_MCP_CONFIG to the absolute path of a trusted JSON file containing `{"mcpServers":{"local":{"command":"/absolute/path/to/server","args":[],"env":{}}}}`. Each command starts a fresh stdio server. It receives PATH and explicitly configured environment variables. Model calls require both PRIGH_ALLOW_MCP=1 and PRIGH_MODE=auto-edit. MCP servers can run arbitrary programs with your account permissions.
 
+## Review, approvals and long runs
+
+- Search the transcript in the browser, pin important messages and jump back to them. Forked conversations inherit pins.
+- Use `./prigh comment PATH LINE "review text"`, `./prigh comments` and `./prigh resolve ID` to track local review comments. Comments follow the repository and branch and show when the file changes.
+- In a standalone terminal, `/goal TEXT` runs until the model calls goal_complete or reaches the limit of 20 automatic continuations. Use `/goal` to inspect it and `/goal resume` to restart a stopped goal. Each continuation can incur provider charges. Use `/remind stop 2 TEXT` or `/remind every 3 TEXT` for repeated instructions. These settings are in memory.
+- Set PRIGH_RULES to an absolute JSON file outside the workspace. For example, `{"deny":["private/**"],"ask":["src/**"],"allow":["docs/**"]}` applies to workspace edits, patches and file creation. Deny takes priority over ask, and allow never grants access beyond the selected mode. These rules do not constrain shell commands or MCP servers.
+- To let the model propose foreground commands, start `PRIGH_SHELL=1 PRIGH_MODE=ask ./prigh` in an interactive terminal. Each command requires confirmation and runs with your account permissions for up to 60 seconds. Output goes to the provider. This requires GNU timeout.
+- HTTP MCP servers can use a URL and headers instead of a command. Use HTTPS for remote services. Plain HTTP is restricted to loopback.
+
 ## Verification and scope
 
 Run `make test` for offline tests, then `bash browser-tests/run.sh` with Nix for the Chromium smoke test.
 
-This port does not yet reproduce the full Prigh application. See [the parity checklist](PARITY.md) for remaining work, including full TUI behaviour, OAuth, model-initiated shell jobs, remote tool hosts, multi-user access, saved approval rules and Git hosting integrations.
+This port does not yet reproduce the full Prigh application. See [the parity checklist](PARITY.md) for remaining work, including full TUI behaviour, OAuth, model-initiated shell jobs, remote tool hosts, multi-user access, Git hosting integrations and desktop computer use.

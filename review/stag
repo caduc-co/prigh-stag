@@ -1,1 +1,1 @@
-(executable (name review) (js_externals host.mjs))
+(executable (name review) (libraries serialization) (js_externals host.mjs))

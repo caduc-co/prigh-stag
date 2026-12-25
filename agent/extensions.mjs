@@ -6,6 +6,19 @@ const result = (ok, message) => ({
   $tag: ok ? 'Ok' : 'Error', _0: Buffer.from(message).toString('latin1')
 })
 
+export function approvedShell(command) {
+  // The child is an ordinary user shell. Only pass the basic process environment.
+  const env = {}
+  for (const key of ['HOME', 'PATH', 'LANG', 'TERM', 'TMPDIR', 'USER'])
+    if (process.env[key]) env[key] = process.env[key]
+  const child = spawnSync('timeout', ['-k', '2s', '60s', 'bash', '--noprofile', '--norc', '-c', text(command)], {
+    cwd: process.env.PRIGH_WORKSPACE || process.cwd(), env, encoding: 'utf8',
+    stdio: ['ignore','pipe','pipe'], maxBuffer: 256 * 1024
+  })
+  if (child.error) return result(false, child.error.message)
+  return result(true, 'Exit ' + (child.status ?? child.signal) + '\n' + child.stdout + child.stderr)
+}
+
 export function memoryContext() {
   if (process.env.PRIGH_MEMORY === '0') return ''
   const path = fileURLToPath(new URL('../dist/memory.mjs', import.meta.url))

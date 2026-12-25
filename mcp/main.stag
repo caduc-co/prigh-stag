@@ -9,6 +9,9 @@ external connect : string -> (string -> unit) -> unit = "mcpOpen" [@@js]
 external send : string -> unit = "mcpSend" [@@js]
 external close : unit -> unit = "mcpClose" [@@js]
 
+external check_http : string -> string -> unit = "mcpCheckHttp" [@@js]
+external http : string -> string -> string -> (string -> unit) -> unit = "mcpHttp" [@@js]
+
 let fail msg =
   prerr_endline msg;
   exit 1
@@ -31,58 +34,121 @@ let check_string v =
   | J.Text _ -> ()
   | _ -> fail "Expected string"
 
+let headers server =
+  match field server "headers" with
+  | None -> []
+  | Some v -> fields v
+
+let endpoint server =
+  match field server "type", field server "url", field server "command" with
+  | (None | Some (J.Text "http")), Some (J.Text url), None -> Some url
+  | (None | Some (J.Text "stdio")), None, Some (J.Text _) -> None
+  | _ -> fail "Expected MCP command or HTTP URL"
+
 let validate pair =
   match pair with
   | (alias, server) ->
-  (match alias, field server "command" with
-   | "", _ | _, Some (J.Text "") -> fail "Empty MCP alias or command"
-   | _, Some (J.Text _) -> ()
-   | _ -> fail "Missing MCP command");
-  (match field server "args" with
-   | None -> ()
-   | Some (J.Array xs) -> L.iter check_string xs
-   | _ -> fail "Expected args array");
-  match field server "env" with
-  | None -> ()
-  | Some env -> L.iter (fun item -> match item with | (_, v) -> check_string v) (fields env)
+  (match alias with | "" -> fail "Empty MCP alias" | _ -> ());
+  match endpoint server with
+  | Some url ->
+    L.iter (fun item -> match item with | (_, v) -> check_string v) (headers server);
+    check_http url (J.to_string (J.Object (headers server)))
+  | None ->
+    (match field server "command" with
+     | Some (J.Text "") -> fail "Empty MCP command"
+     | _ -> ());
+    (match field server "args" with
+     | None -> ()
+     | Some (J.Array xs) -> L.iter check_string xs
+     | _ -> fail "Expected args array");
+    match field server "env" with
+    | None -> ()
+    | Some env -> L.iter (fun item -> match item with | (_, v) -> check_string v) (fields env)
 
-let emit pairs =
-  send (J.to_string (J.Object (L.append [("jsonrpc", J.Text "2.0")] pairs)))
+let message pairs =
+  J.to_string (J.Object (L.append [("jsonrpc", J.Text "2.0")] pairs))
 
 let session server ready =
+  let url = endpoint server in
+  let extra = Ptr.make [] in
+  let transmit address body callback =
+    let base = [("Accept", J.Text "application/json, text/event-stream");
+                ("Content-Type", J.Text "application/json")] in
+    let h = L.append base (L.append extra.* (headers server)) in
+    http address (J.to_string (J.Object h)) body callback
+  in
+  let finish next =
+    match url, L.assoc S.equal "Mcp-Session-Id" extra.* with
+    | None, _ -> close (); next ()
+    | Some address, Some _ -> transmit address "" (fun ignored -> next ())
+    | _, _ -> next ()
+  in
+  let emit pairs callback =
+    let body = message pairs in
+    match url with
+    | None -> send body; callback ""
+    | Some address ->
+      let received raw =
+        match parse raw with
+        | J.Null -> fail "MCP HTTP request failed"
+        | reply ->
+          match field reply "status", field reply "body" with
+          | Some (J.Number ("200" | "202" | "204")), Some (J.Text data) ->
+            (match extra.*, field reply "session" with
+             | [], Some (J.Text "") -> fail "Invalid MCP session"
+             | [], Some (J.Text id) ->
+               extra.* <- [("Mcp-Session-Id", J.Text id)]
+             | _ -> ());
+            callback data
+          | Some (J.Number code), _ -> fail (S.append "MCP HTTP status " code)
+          | _ -> fail "Invalid MCP HTTP response"
+      in
+      transmit address body received
+  in
   let counter = Ptr.make 0 in
   let pending = Ptr.make (fun ignored -> ()) in
-  let request name params callback =
-    counter.* <- Int.add counter.* 1;
-    pending.* <- callback;
-    emit [("id", J.Number (Int.to_string counter.*)); ("method", J.Text name);
-          ("params", J.Object params)]
-  in
   let receive line =
     let msg = parse line in
+    (match url, field msg "method" with
+     | Some _, Some _ -> fail "Expected MCP HTTP JSON response"
+     | _ -> ());
     match field msg "jsonrpc", field msg "method", field msg "id" with
     | Some (J.Text "2.0"), Some (J.Text _), None -> ()
     | Some (J.Text "2.0"), Some (J.Text "ping"), Some id ->
-      emit [("id", id); ("result", J.Object [])]
+      send (message [("id", id); ("result", J.Object [])])
     | Some (J.Text "2.0"), Some (J.Text _), Some id ->
-      emit [("id", id); ("error", J.Object [("code", J.Number "-32601"); ("message", J.Text "Method not found")])]
+      send (message [("id", id); ("error", J.Object [("code", J.Number "-32601"); ("message", J.Text "Method not found")])])
     | Some (J.Text "2.0"), None, Some (J.Number id) ->
       (match S.equal id (Int.to_string counter.*), field msg "error", field msg "result" with
        | false, _, _ -> fail "Unexpected MCP response id"
-       | true, Some err, _ -> fail (J.to_string err)
+       | true, Some err, _ -> (match url with | None -> fail (J.to_string err) | Some _ -> fail "MCP HTTP RPC error")
        | true, None, Some (J.Object pairs) -> pending.* (J.Object pairs)
        | _ -> fail "Missing MCP result")
     | _ -> fail "Invalid MCP response"
   in
-  connect (J.to_string server) receive;
+  let request name params callback =
+    counter.* <- Int.add counter.* 1;
+    pending.* <- callback;
+    let response data =
+      match url, data with
+      | None, _ -> ()
+      | Some _, "" -> fail "Expected application/json MCP response"
+      | Some _, _ -> receive data
+    in
+    emit [("id", J.Number (Int.to_string counter.*)); ("method", J.Text name);
+          ("params", J.Object params)] response
+  in
+  (match url with | None -> connect (J.to_string server) receive | Some _ -> ());
   let info = J.Object [("name", J.Text "prigh"); ("version", J.Text "1")] in
   let initialized result =
     (match field result "protocolVersion" with
-     | Some (J.Text "2025-06-18") | Some (J.Text "2025-03-26")
-     | Some (J.Text "2024-11-05") | Some (J.Text "2025-11-25") -> ()
-     | _ -> fail "Unsupported MCP protocol version");
-    emit [("method", J.Text "notifications/initialized")];
-    ready request
+     | Some (J.Text version) ->
+       (match version with
+        | "2025-06-18" | "2025-03-26" | "2024-11-05" | "2025-11-25" ->
+          extra.* <- L.append [("MCP-Protocol-Version", J.Text version)] extra.*
+        | _ -> fail "Unsupported MCP protocol version")
+     | _ -> fail "Missing MCP protocol version");
+    emit [("method", J.Text "notifications/initialized")] (fun ignored -> ready request finish)
   in
   request "initialize" [("protocolVersion", J.Text "2025-06-18");
     ("capabilities", J.Object []); ("clientInfo", info)] initialized
@@ -97,14 +163,14 @@ let list_tools servers acc =
       | Some (J.Text _) -> J.Object (L.append [("alias", J.Text alias)] (L.filter keep (fields tool)))
       | _ -> fail "Missing MCP tool name"
     in
-    let start request =
+    let start request finish =
       let page params seen tools =
         let collect result =
           match field result "tools" with
           | Some (J.Array items) ->
             let all = L.append tools (L.map tag items) in
             (match field result "nextCursor" with
-             | None | Some J.Null -> close (); list_tools rest all
+             | None | Some J.Null -> finish (fun ignored -> list_tools rest all)
              | Some (J.Text cursor) ->
                (match L.assoc S.equal cursor seen with
                 | Some _ -> fail "Repeated MCP cursor"
@@ -120,15 +186,15 @@ let list_tools servers acc =
 
 let call server tool =
   let arguments = J.Object (fields (parse (input ()))) in
-  let done_call result =
-    close ();
+  let done_call finish result =
+    finish (fun ignored ->
     match field result "isError", field result "content" with
-    | Some (J.Bool true), _ -> fail (J.to_string result)
+    | Some (J.Bool true), _ -> (match endpoint server with | None -> fail (J.to_string result) | Some _ -> fail "MCP tool returned isError")
     | None, Some (J.Array _) | Some (J.Bool false), Some (J.Array _) -> output result
-    | _ -> fail "Invalid MCP tool result"
+    | _ -> fail "Invalid MCP tool result")
   in
-  session server (fun request ->
-    request "tools/call" [("name", J.Text tool); ("arguments", arguments)] done_call)
+  session server (fun request finish ->
+    request "tools/call" [("name", J.Text tool); ("arguments", arguments)] (done_call finish))
 
 let _ =
   let servers =

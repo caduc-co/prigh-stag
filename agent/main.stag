@@ -58,7 +58,15 @@ let editing =
   | _ -> false
 
 let approve path before old fresh rest =
-  match mode, env "PRIGH_INTERACTIVE" with
+  let effective =
+    match Rules.policy path with
+    | "deny" -> "deny"
+    | "ask" -> "ask"
+    | "allow" | "default" -> mode
+    | _ -> "deny"
+  in
+  match effective, env "PRIGH_INTERACTIVE" with
+  | "deny", _ -> Error "Edit denied by path rules"
   | "ask", "1" ->
     (match target path (S.is_empty old) with
      | Error e -> Error e
@@ -111,6 +119,75 @@ let edit path old replacement =
            | Ok file -> write path file data (S.concat "" [before; fresh; rest]))
   | _ -> Error "Missing new text"
 
+(* Resolve every edit against the original, then publish one file replacement. *)
+let patch path changes =
+  let locate data row =
+    match get row "old", field row "new" with
+    | "", _ -> None
+    | old, J.Text fresh ->
+      let pos = index data old 0 in
+      (match Int.lt pos 0, Int.lt (index data old (Int.add pos 1)) 0 with
+       | false, true -> Some (pos, Int.add pos (S.length old), fresh)
+       | _ -> None)
+    | _ -> None
+  in
+  let order a b =
+    match a, b with
+    | (i, _, _), (j, _, _) -> Int.sub i j
+  in
+  let apply data from rows =
+    match rows with
+    | [] -> Ok (S.drop_prefix data from)
+    | Cons *((start, stop, fresh), tail) ->
+      match Int.lt start from with
+      | true -> Error "Overlapping changes"
+      | false ->
+        match apply data stop tail with
+        | Error e -> Error e
+        | Ok suffix ->
+          let segment = S.sub data from (Int.sub start from) in
+          Ok (S.concat "" [segment; fresh; suffix])
+  in
+  match editing, J.parse changes with
+  | false, _ -> Error "Editing disabled"
+  | true, Ok (J.Array rows) ->
+    (match rows, Int.gt (L.length rows) 32 with
+     | [], _ | _, true -> Error "Expected 1 to 32 changes"
+     | _ ->
+       match read path with
+       | Error e -> Error e
+       | Ok data ->
+         let edits = L.filter_map (locate data) rows in
+         match Int.lt (L.length edits) (L.length rows) with
+         | true -> Error "Each change needs unique old text and a replacement"
+         | false ->
+           match apply data 0 (L.sort order edits) with
+           | Error e -> Error e
+           | Ok result ->
+             match approve path "" data result "" with
+             | Error e -> Error e
+             | Ok file -> write path file data result)
+  | _ -> Error "Expected a JSON array of changes"
+
+external shell : string -> result[string, string] = "approvedShell" [@@js]
+
+let shell_enabled =
+  match mode, env "PRIGH_INTERACTIVE", env "PRIGH_SHELL" with
+  | "ask", "1", "1" -> true
+  | _ -> false
+
+let bash command =
+  match shell_enabled, S.strip command with
+  | false, _ -> Error "Shell disabled"
+  | _, "" -> Error "Missing command"
+  | true, _ ->
+    let question = S.concat "" [
+      "\nRun Bash with your account permissions in "; quote (env "PRIGH_WORKSPACE");
+      "?\n"; quote command; "\nOutput will be sent to the provider. Run? [y/N] "] in
+    match prompt question with
+    | Ok "y\n" | Ok "yes\n" -> shell command
+    | _ -> Error "Command denied"
+
 let delegate_enabled = S.equal (env "PRIGH_DELEGATE") "1"
 
 (* MCP tools can have arbitrary side effects. They require separate opt-in. *)
@@ -141,7 +218,9 @@ let tool name args =
     (match get args "query" with
      | "" -> Error "Missing query"
      | q -> search (fallback path ".") q)
+  | "bash" -> bash (get args "command")
   | "read" -> read path
+  | "patch" -> patch path (get args "changes")
   | "write" ->
     (match editing, field args "content" with
      | false, _ -> Error "Writing disabled"
@@ -185,7 +264,7 @@ let command prompt name arg =
     | Error e -> fail e
   in
   match name with
-  | "diff" | "status" | "list" | "read" | "search" | "edit" | "write" ->
+  | "diff" | "status" | "list" | "read" | "search" | "edit" | "write" | "patch" ->
     (match S.starts_with "{" arg with
      | true -> run (parse arg)
      | false ->
@@ -201,6 +280,8 @@ let faux prompt =
 
 let message role content = J.Object [("role", J.Text role); ("content", content)]
 
+let goal = S.equal (env "PRIGH_GOAL") "1"
+
 let schemas anthropic =
   let schema name desc keys required =
     let prop key = (key, J.Object [("type", J.Text "string")]) in
@@ -213,12 +294,25 @@ let schemas anthropic =
     | false -> J.Object [("type", J.Text "function");
         ("function", J.Object (L.append fields [("parameters", params)]))]
   in
-  let basic = [
+  let workspace = [
     schema "diff" "Show tracked changes against HEAD at the workspace root" [] [];
     schema "status" "Show short Git working tree status" [] [];
     schema "list" "List a workspace directory" ["path"] [];
     schema "read" "Read a workspace text file" ["path"] ["path"];
     schema "search" "Find literal text recursively" ["query"; "path"] ["query"]] in
+  let standard =
+    match shell_enabled with
+    | false -> workspace
+    | true -> L.append workspace [
+        schema "bash" "Request explicit user approval for a shell command (60 seconds, no stdin)" ["command"] ["command"]]
+  in
+  let completion = schema "goal_complete" "When the active goal has been achieved, finish with a summary. Call alone." ["summary"] ["summary"] in
+  let basic =
+    match goal, mode with
+    | true, "chat" -> [completion]
+    | true, _ -> L.append standard [completion]
+    | false, _ -> standard
+  in
   let delegated =
     match delegate_enabled with
     | false -> basic
@@ -234,11 +328,13 @@ let schemas anthropic =
         schema "mcp_list" "List configured MCP servers and their tools and input schemas" [] [];
         schema "mcp_call" "Run a listed MCP tool. Encode arguments as a JSON object string." keys keys]
   in
-  match editing with
-  | false -> J.Array available
-  | true ->
+  match mode, editing with
+  | "chat", _ -> J.Array basic
+  | _, false -> J.Array available
+  | _, true ->
     let keys = ["path"; "old"; "new"] in
     J.Array (L.append available [
+      schema "patch" "Replace up to 32 unique non-overlapping strings in one file atomically. changes is a JSON string encoding an array of {old,new} string pairs." ["path"; "changes"] ["path"; "changes"];
       schema "write" "Create a new UTF-8 file in an existing workspace directory without overwriting" ["path"; "content"] ["path"; "content"];
       schema "edit" "Replace unique old text with new text" keys keys])
 
@@ -370,14 +466,14 @@ let online original =
     | true, _ -> [("max_tokens", J.Number "4096"); ("system", J.Text instructions)]
   in
   let options =
-    match mode with
-    | "chat" -> extra
+    match mode, goal with
+    | "chat", false -> extra
     | _ -> L.append extra [("tools", schemas anthropic)]
   in
   let fixed = L.append options [("model", J.Text model)] in
   let loop messages budget =
     let body = J.to_string (J.Object (L.append fixed [("messages", J.Array messages)])) in
-    let continue assistant calls =
+    let next assistant calls =
       let left = Int.sub budget (L.length calls) in
       match Int.lt left 0 with
       | true -> fail "Tool limit exceeded"
@@ -385,6 +481,23 @@ let online original =
         let results = L.map (execute anthropic) calls in
         let replies = choose [message "user" (J.Array results)] results in
         loop (L.append messages (L.append [assistant] replies)) left
+    in
+    let continue assistant calls =
+      match goal, calls with
+      | true, [call] ->
+        let fn = choose call (field call "function") in
+        (match get fn "name" with
+         | "goal_complete" ->
+           let args =
+             match anthropic with
+             | true -> field fn "input"
+             | false -> parse (get fn "arguments")
+           in
+           (match S.strip (get args "summary") with
+            | "" -> fail "Expected goal completion summary"
+            | summary -> answer (S.append "[goal_complete] " summary))
+         | _ -> next assistant calls)
+      | _ -> next assistant calls
     in
     let receive raw =
       let response = parse raw in

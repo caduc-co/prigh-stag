@@ -1,3 +1,4 @@
+import { validateHeaderName, validateHeaderValue } from 'node:http'
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
@@ -19,6 +20,46 @@ export function mcpConfig() {
   if (!file || !isAbsolute(file)) fail('Set PRIGH_MCP_CONFIG to an absolute file path')
   try { return bytes(read(file)) }
   catch { fail('Cannot read PRIGH_MCP_CONFIG') }
+}
+
+export function mcpCheckHttp(rawUrl, rawHeaders) {
+  try {
+    const url = new URL(text(rawUrl))
+    const local = ['localhost', '[::1]'].includes(url.hostname) ||
+      /^127(?:\.\d+){3}$/.test(url.hostname)
+    if (url.username || url.password || url.href.includes('#') ||
+        !(url.protocol === 'https:' || (url.protocol === 'http:' && local))) {
+      fail('Expected HTTPS or loopback HTTP MCP URL without credentials or fragment')
+    }
+    const reserved = new Set(['host', 'connection', 'transfer-encoding', 'content-length',
+      'accept', 'content-type', 'mcp-session-id', 'mcp-protocol-version'])
+    for (const [name, value] of Object.entries(JSON.parse(text(rawHeaders)))) {
+      validateHeaderName(name)
+      validateHeaderValue(name, value)
+      const key = name.toLowerCase()
+      if (reserved.has(key)) fail('Duplicate or reserved MCP header')
+      reserved.add(key)
+    }
+  } catch { fail('Invalid MCP URL or headers') }
+}
+
+// Never surface fetch exceptions, endpoint URLs or HTTP error bodies.
+export function mcpHttp(url, rawHeaders, payload, receive) {
+  const closing = payload === ''
+  async function run() {
+    const res = await fetch(text(url), {
+      method: closing ? 'DELETE' : 'POST',
+      headers: JSON.parse(text(rawHeaders)),
+      body: closing ? undefined : text(payload),
+      redirect: 'error', signal: AbortSignal.timeout(closing ? 3000 : 60000)
+    })
+    const json = res.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json'
+    let body = ''
+    if (!closing && res.ok && json) body = await res.text()
+    else await res.body?.cancel()
+    return bytes(JSON.stringify({status: res.status, body, session: res.headers.get('mcp-session-id')}))
+  }
+  run().then(receive, () => receive('null'))
 }
 
 // The client visits one server at a time.

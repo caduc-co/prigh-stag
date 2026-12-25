@@ -7,6 +7,7 @@ external hidden : string -> string -> unit = "hidden" [@@js]
 external remember_session : string -> unit = "rememberSession" [@@js]
 external visit_session : string -> unit = "visitSession" [@@js]
 external accept_dialog : string -> unit = "acceptDialog" [@@js]
+external restart : unit -> unit = "restart" [@@js]
 external reload : unit -> unit = "reload" [@@js]
 external mock : string -> string -> unit = "mock" [@@js]
 external hold : string -> unit = "hold" [@@js]
@@ -47,6 +48,24 @@ let original_prompt = "read original.txt"
 let original_reply = "Original history only"
 let branch_prompt = "read branch.txt"
 let branch_reply = "Branch history only"
+
+let check_search _unit =
+  fill "#search" "Branch history";
+  click "#search-form button";
+  visible "#results span" branch_reply;
+  click "#results button";
+  visible "#title" branch;
+  visible "#message-3:focus" branch_reply;
+  fill "#search" original;
+  click "#search-form button";
+  visible "#results button" original;
+  click "#results button";
+  visible "#title:focus" original;
+  fill "#search" "no such transcript";
+  click "#search-form button";
+  visible "#search-status" "No matching sessions";
+  fill "#search" "";
+  hidden "#search-status" "No matching sessions"
 
 let check_settings _unit =
   click "#settings";
@@ -140,9 +159,19 @@ let main =
   check_turn ();
   rename original;
   remember_session original;
+  click "#pin-1[aria-pressed=false]";
+  visible "#pin-1[aria-pressed=true]:focus" "Unpin";
+  restart ();
+  visible "#pins button" "Message 2";
+  click "#pins button";
+  visible "#message-1:focus" answer;
   click "#fork";
   visible "#sessions [aria-current=false]" original;
   check_turn ();
+  visible "#pin-1[aria-pressed=true]" "Unpin";
+  click "#pin-1";
+  visible "#pin-1[aria-pressed=false]" "Pin";
+  hidden "#pins" "Pinned";
   rename branch;
   remember_session branch;
   fill "#filter" "ORIG";
@@ -157,7 +186,9 @@ let main =
   visible "#title" original;
   check_turn ();
   hidden ".user" branch_prompt;
+  visible "#pin-1[aria-pressed=true]" "Unpin";
   send original_prompt original_reply;
+  check_search ();
   check_history branch branch_prompt branch_reply original_prompt original_reply;
   check_history original original_prompt original_reply branch_prompt branch_reply;
   accept_dialog "";

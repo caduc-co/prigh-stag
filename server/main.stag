@@ -1,6 +1,7 @@
 module J = Serialization.Json
 module S = Core.String
 module L = Core.List
+module I = Core.Int
 
 type request = {
   verb : string; path : string; body : string; port : string;
@@ -62,9 +63,11 @@ let parse_settings temporary value =
      | _ -> None)
   | _ -> None
 
-type session = {settings : settings; id : string; label : string; messages : list[J.t]; turn : turn}
+external index_of_folded : string -> string -> int = "indexOfFolded" [@@js]
 
-let idle id label messages cfg = {settings = cfg; id = id; label = label; messages = messages; turn = Idle}
+type session = {settings : settings; id : string; label : string; messages : list[J.t]; pins : list[int]; turn : turn}
+
+let idle id label messages cfg pins = {pins = pins; settings = cfg; id = id; label = label; messages = messages; turn = Idle}
 let busy s = match s.turn with Idle -> false | Running _ -> true
 
 let message role content =
@@ -80,18 +83,79 @@ let automatic_title s =
 
 let title s = match s.label with "" -> automatic_title s | name -> name
 
+let number i = J.Number (Int.to_string i)
+
+let pin_fields s =
+  match s.pins with
+  | [] -> []
+  | pins -> [("pins", J.Array (L.map number pins))]
+
+let valid_index count value =
+  match value with
+  | J.Number raw ->
+    (match I.of_string raw with
+     | Some i ->
+       (match Int.ge i 0, Int.lt i count with
+        | true, true -> Some i
+        | _ -> None)
+     | None -> None)
+  | _ -> None
+
 let stored s =
-  let base = [("title", J.Text s.label); ("messages", J.Array s.messages)] in
-  match overrides s.settings, s.label with
-  | false, "" -> J.Array s.messages
-  | false, _ -> J.Object base
-  | true, _ -> J.Object (L.append base [("settings", J.Object (options s.settings))])
+  let metadata = [("title", J.Text s.label); ("messages", J.Array s.messages)] in
+  let base = L.append metadata (pin_fields s) in
+  match overrides s.settings, s.label, s.pins with
+  | false, "", [] -> J.Array s.messages
+  | false, _, _ -> J.Object base
+  | true, _, _ -> J.Object (L.append base [("settings", J.Object (options s.settings))])
 
 let fields s = [("id", J.Text s.id); ("title", J.Text (title s))]
+(* Round both ends of a short byte window forward to UTF-8 boundaries. *)
+let snippet text pos =
+  let size = S.length text in
+  let boundary i =
+    match Int.lt i size with
+    | false -> size
+    | true ->
+      (match Int.equal (Int.band (Core.Char.code (S.get text i)) 192) 128 with
+       | true -> boundary (I.succ i)
+       | false -> i)
+  in
+  let start = boundary (I.max 0 (Int.sub pos 48)) in
+  let finish = boundary (Int.add start 160) in
+  S.sub text start (Int.sub finish start)
+
+let search query s =
+  let hit index text =
+    let pos = index_of_folded text query in
+    match Int.lt pos 0 with
+    | true -> None
+    | false -> Some (J.Object (L.append (fields s)
+        [("index", number index); ("snippet", J.Text (snippet text pos))]))
+  in
+  let scan i messages =
+    match messages with
+    | [] -> hit (Int.neg 1) (title s)
+    | Cons * (entry, rest) ->
+      let found =
+        match entry with
+        | J.Object items ->
+          (match L.assoc S.equal "content" items with
+           | Some (J.Text text) -> hit i text
+           | _ -> None)
+        | _ -> None
+      in
+      match found with
+      | Some result -> Some result
+      | None -> scan (I.succ i) rest
+  in
+  scan 0 s.messages
+
 let summary s = J.Object (fields s)
 let detail s =
-  let core = L.append (fields s)
+  let info = L.append (fields s)
     [("messages", J.Array s.messages); ("busy", J.Bool (busy s))] in
+  let core = L.append info (pin_fields s) in
   let cfg = s.settings in
   let base =
     match overrides cfg, cfg.temporary with
@@ -131,7 +195,7 @@ let main =
   in
   load (fun id data ->
     match J.parse data with
-    | Ok (J.Array messages) -> put (idle id "" messages (defaults false))
+    | Ok (J.Array messages) -> put (idle id "" messages (defaults false) [])
     | Ok (J.Object fields) ->
       (match L.assoc S.equal "title" fields, L.assoc S.equal "messages" fields with
        | Some (J.Text name), Some (J.Array messages) ->
@@ -141,7 +205,13 @@ let main =
            | Some value -> parse_settings false value
          in
          (match cfg with
-          | Some settings -> put (idle id name messages settings)
+          | Some settings ->
+            let pins =
+              match L.assoc S.equal "pins" fields with
+              | Some (J.Array values) -> L.dedup Int.compare (L.filter_map (valid_index (L.length messages)) values)
+              | _ -> []
+            in
+            put (idle id name messages settings pins)
           | None -> prerr_endline (S.append "Invalid settings " id))
        | _ -> prerr_endline (S.append "Invalid session " id))
     | _ -> prerr_endline (S.append "Invalid session " id));
@@ -159,7 +229,7 @@ let main =
          | false -> error r 502 "Agent failed"
          | true ->
            let history = L.append messages [message "assistant" output] in
-           let updated = idle s.id s.label history cfg in
+           let updated = idle s.id s.label history cfg s.pins in
            persist r updated 200 (detail updated)))
     in
     let stop_turn stop_request =
@@ -169,7 +239,7 @@ let main =
       error r 409 "Turn stopped";
       json stop_request 200 (detail s)
     in
-    put {settings = cfg; id = s.id; label = s.label; messages = messages; turn = Running {stop = stop_turn; partial = draft.read}}
+    put {pins = s.pins; settings = cfg; id = s.id; label = s.label; messages = messages; turn = Running {stop = stop_turn; partial = draft.read}}
   in
   let route r =
     let missing (_ : unit) = error r 404 "Not found" in
@@ -191,9 +261,35 @@ let main =
     | "GET", [""; "web.mjs"] -> r.reply 200 "text/javascript" (asset "web.mjs")
     | "GET", [""; "api"; "sessions"] ->
       json r 200 (J.Array (L.map summary sessions.*))
+    | "POST", [""; "api"; "search"] ->
+      (match J.parse r.body with
+       | Ok (J.Object [("query", J.Text raw)]) ->
+         (match S.strip raw with
+          | "" -> error r 400 "Empty query"
+          | query -> json r 200 (J.Array (L.filter_map (search (S.lowercase query)) sessions.*)))
+       | _ -> error r 400 "Expected string query")
+    | "POST", [""; "api"; "sessions"; id; "pin"] ->
+      existing id (fun s ->
+        let invalid (_ : unit) = error r 400 "Expected valid message index and boolean pinned" in
+        match J.parse r.body with
+        | Ok (J.Object items) ->
+          (match L.length items, L.assoc S.equal "index" items, L.assoc S.equal "pinned" items with
+           | 2, Some value, Some (J.Bool pinned) ->
+             (match valid_index (L.length s.messages) value with
+              | None -> invalid ()
+              | Some i ->
+                let pins =
+                  match pinned with
+                  | true -> L.dedup Int.compare (L.append [i] s.pins)
+                  | false -> L.filter (fun n -> Core.Bool.not (Int.equal i n)) s.pins
+                in
+                let updated = idle id s.label s.messages s.settings pins in
+                persist r updated 200 (detail updated))
+           | _ -> invalid ())
+        | _ -> invalid ())
     | "POST", [""; "api"; "sessions"] ->
       let create temporary =
-        let s = idle (new_id ()) "" [] (defaults temporary) in
+        let s = idle (new_id ()) "" [] (defaults temporary) [] in
         persist r s 201 (summary s)
       in
       (match J.parse r.body with
@@ -210,7 +306,7 @@ let main =
         match parsed with
         | None -> error r 400 "Invalid session settings"
         | Some cfg ->
-          let updated = idle id s.label s.messages cfg in
+          let updated = idle id s.label s.messages cfg s.pins in
           persist r updated 200 (detail updated))
     | "GET", [""; "api"; "sessions"; id] ->
       lookup id (fun s -> json r 200 (detail s))
@@ -221,14 +317,14 @@ let main =
           (match S.strip name with
            | "" -> error r 400 "Empty title"
            | label ->
-             let updated = idle id label s.messages s.settings in
+             let updated = idle id label s.messages s.settings s.pins in
              persist r updated 200 (detail updated))
         | _ -> error r 400 "Expected string title")
     | "POST", [""; "api"; "sessions"; id; "fork"] ->
       existing id (fun s ->
         match J.parse r.body with
         | Ok (J.Object []) ->
-          let copy = idle (new_id ()) s.label s.messages s.settings in
+          let copy = idle (new_id ()) s.label s.messages s.settings s.pins in
           persist r copy 200 (detail copy)
         | _ -> error r 400 "Expected an empty object")
     | "POST", [""; "api"; "sessions"; id; "stop"] ->

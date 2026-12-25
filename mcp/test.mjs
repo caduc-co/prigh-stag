@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { createServer } from 'node:http'
+import { execFile, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -84,11 +85,84 @@ function test(dir) {
   run(['list'], '', file, false)
   configure({})
   assert.deepEqual(run(['list']), [])
-  console.log('MCP tests passed')
+}
+
+async function httpTest(dir) {
+  const file = join(dir, 'http.json')
+  const secret = 'private-token'
+  const seen = []
+  const mock = createServer(async (req, res) => {
+    const {headers} = req
+    assert.equal(headers.authorization, 'Bearer ' + secret)
+    assert.equal(headers['x-extra'], 'custom')
+    assert.match(headers.accept, /application\/json/)
+    assert.match(headers.accept, /text\/event-stream/)
+    let raw = ''
+    for await (const part of req) raw += part
+    const {method, id, params} = raw ? JSON.parse(raw) : {method: req.method}
+    const stateless = req.url === '/stateless'
+    seen.push(method)
+    if (method === 'initialize') {
+      assert.equal(headers['mcp-session-id'], undefined)
+      if (req.url.startsWith('/redirect')) return res.writeHead(307, {Location: '/target'}).end()
+      if (req.url.startsWith('/error')) return res.writeHead(401).end(secret)
+      if (req.url.startsWith('/stream')) return res.writeHead(200, {'Content-Type':'text/event-stream'}).end(secret)
+      if (!stateless) res.setHeader('Mcp-Session-Id', secret)
+    } else {
+      assert.equal(headers['mcp-session-id'], stateless ? undefined : secret)
+      assert.equal(headers['mcp-protocol-version'], '2025-03-26')
+    }
+    if (method === 'DELETE') return res.writeHead(405).end()
+    if (method === 'notifications/initialized') return res.writeHead(202).end()
+    const result = method === 'initialize' ? {protocolVersion:'2025-03-26'}
+      : method === 'tools/list' ? (params.cursor ? {tools:[]} : {tools:[tool('echo')], nextCursor:'page'})
+      : {content:[{type:'text', text:params.arguments.value}]}
+    const error = req.url.startsWith('/rpc') ? {code:-1, message:secret} : undefined
+    res.writeHead(200, {'Content-Type':'application/json; charset=utf-8'})
+    res.end(JSON.stringify({jsonrpc:'2.0', id, result, error}))
+  })
+  await new Promise(resolve => mock.listen(0, '127.0.0.1', resolve))
+  const base = 'http://127.0.0.1:' + mock.address().port
+  const headers = {Authorization:'Bearer ' + secret, 'X-Extra':'custom'}
+  async function run(url, args = ['list'], bad = false, custom = headers) {
+    seen.length = 0
+    writeFileSync(file, JSON.stringify({mcpServers:{web:{type:'http', url, headers:custom}}}))
+    const {error, stdout, stderr} = await new Promise(resolve => {
+      const child = execFile(process.execPath, [join(import.meta.dirname, '../dist/mcp.mjs'), ...args],
+        {env:{PRIGH_MCP_CONFIG:file}, timeout:10000},
+        (error, stdout, stderr) => resolve({error, stdout, stderr}))
+      child.stdin.end('{"value":"🌊"}')
+    })
+    assert.ok(!stderr.includes(secret))
+    if (bad) {
+      assert.equal(error?.code, 1)
+      assert.equal(stdout, '')
+      return
+    }
+    assert.ifError(error)
+    return JSON.parse(stdout)
+  }
+  try {
+    const init = ['initialize','notifications/initialized']
+    assert.deepEqual(await run(base), [{alias:'web', ...tool('echo')}])
+    assert.deepEqual(seen, [...init,'tools/list','tools/list','DELETE'])
+    assert.deepEqual(await run(base, ['call','web','echo']), {content:[{type:'text', text:'🌊'}]})
+    assert.deepEqual(seen, [...init,'tools/call','DELETE'])
+    assert.deepEqual(await run(base + '/stateless'), [{alias:'web', ...tool('echo')}])
+    assert.deepEqual(seen, [...init,'tools/list','tools/list'])
+    for (const path of ['redirect','error','stream','rpc']) {
+      await run(base + '/' + path + '?' + secret, ['list'], true)
+      assert.deepEqual(seen, ['initialize'])
+    }
+    for (const url of ['http://example.invalid', 'file:///tmp', base.replace('://', '://' + secret + '@')])
+      await run(url, ['list'], true)
+    for (const bad of [{Host:secret}, {'X-Key':secret+'\r\n'}, {Authorization:1}])
+      await run(base, ['list'], true, bad)
+  } finally { mock.close() }
 }
 
 if (process.argv[2] === 'server') await server()
 else {
   const dir = mkdtempSync(join(tmpdir(), 'prigh-mcp-'))
-  try { test(dir) } finally { rmSync(dir, {recursive: true, force: true}) }
+  try { test(dir); await httpTest(dir); console.log("MCP tests passed") } finally { rmSync(dir, {recursive: true, force: true}) }
 }

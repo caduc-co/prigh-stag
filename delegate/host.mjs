@@ -5,7 +5,7 @@ import path from 'node:path'
 // Stag strings represent UTF-8 bytes as Latin-1 code units.
 const bytes = s => Buffer.from(s).toString('latin1')
 const agent = path.join(path.dirname(process.argv[1]), 'agent.mjs')
-const env = { ...process.env, PRIGH_MODE: 'plan', PRIGH_MEMORY: '0', PRIGH_DELEGATE: '0',
+const env = { ...process.env, PRIGH_MODE: 'plan', PRIGH_MEMORY: '0', PRIGH_DELEGATE: '0', PRIGH_GOAL: '0',
   PRIGH_ALLOW_EDIT: '0', PRIGH_ALLOW_MCP: '0', PRIGH_INTERACTIVE: '0', PRIGH_STREAM: '0' }
 for (const key of Object.keys(env)) {
   if (key.startsWith('PRIGH_MCP')) delete env[key]

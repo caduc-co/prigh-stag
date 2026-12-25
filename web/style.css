@@ -15,8 +15,13 @@ aside{display:flex;flex-direction:column;width:268px;flex:none;background:#23222
 #new b{font-size:19px;color:var(--accent)}
 kbd{margin-left:auto;font:11px system-ui;color:#c5c3d2}
 aside h2{font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:#a3a0b6;margin:32px 12px 10px}
-#filter{font:inherit;color:inherit;background:#ffffff10;border:1px solid #ffffff40;border-radius:8px;padding:8px 12px;margin:0 3px 10px;min-width:0}
-#filter::placeholder{color:#c4c1d2}
+#filter,#search{font:inherit;color:inherit;background:#ffffff10;border:1px solid #ffffff40;border-radius:8px;padding:8px 12px;margin:0 3px 10px;min-width:0}
+#search-form{display:flex;align-items:center;margin-bottom:8px}
+#search{flex:1;width:0;margin-bottom:0}
+#search-form button{font-size:13px;background:#ffffff18;padding:10px 8px}
+#search-status{font-size:13px;padding:0 6px;color:#dedce8}
+#results span{display:block;white-space:normal;overflow-wrap:anywhere;color:#c4c1d2;font-size:13px;margin-top:4px}
+#filter::placeholder,#search::placeholder{color:#c4c1d2}
 nav{flex:1;overflow:auto;padding:3px}
 nav p,.connection{font-size:13px;color:#c4c1d2;padding:10px}
 nav button,header strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -46,6 +51,11 @@ h1{font-size:clamp(28px,4vw,42px);letter-spacing:-.05em;line-height:1.15;margin:
 .ideas{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
 .ideas button{font-size:14px;background:white;border:1px solid var(--line);box-shadow:0 2px 3px #211e2910}
 .ideas b{color:#c84e2c;margin-right:5px}
+#pins{padding:4px 5%;white-space:nowrap;overflow:auto;flex:none;border-bottom:1px solid var(--line);font-size:13px}
+#pins button,.pin{font-size:13px;padding:5px 9px;color:#51475a}
+#pins button,.pin[aria-pressed=true]{background:#ffdfd3;color:#702e17;margin-left:6px}
+.pin{float:right;margin-left:8px}
+article:focus{outline:3px solid #cc5632;outline-offset:4px}
 article{margin:26px 0;overflow-wrap:anywhere;line-height:1.7}
 .user{margin-left:auto;background:#eeeae5;max-width:85%;width:fit-content;border-radius:18px 18px 4px;padding:12px 18px;white-space:pre-wrap}
 .author{display:block;margin-bottom:9px}

@@ -1,1 +1,1 @@
-(executable (name agent) (libraries serialization) (js_externals host.mjs extensions.mjs))
+(executable (name agent) (libraries serialization) (js_externals host.mjs extensions.mjs rules.mjs))

@@ -3,10 +3,10 @@ module L = Core.List
 module S = Core.String
 
 external streaming : unit -> bool = "streaming" [@@js]
-external stream_agent : string -> (string -> unit) -> (string -> unit) -> unit = "streamAgent" [@@js]
+external stream_agent : string -> bool -> (string -> unit) -> (string -> unit) -> unit = "streamAgent" [@@js]
 external write_delta : string -> unit = "writeDelta" [@@js]
 
-external run_agent : string -> bool -> string = "runAgent" [@@js]
+external run_agent : string -> bool -> bool -> string = "runAgent" [@@js]
 external display : string -> unit = "displayReply" [@@js]
 external review : string -> unit = "review" [@@js]
 
@@ -24,7 +24,7 @@ let finish shown reply =
     | _, true -> display (S.drop_prefix reply (S.length shown))
     | _ -> display ""; display reply
 
-let send history line resume =
+let send history line active resume =
   let pending = L.append [message "user" line] history in
   let input = J.to_string (J.Array (L.rev pending)) in
   let parts = Ptr.make [] in
@@ -39,11 +39,11 @@ let send history line resume =
     finish (S.concat "" (L.rev parts.*)) reply;
     match reply with
     | "" -> resume None
-    | _ -> resume (Some (L.append [message "assistant" reply] pending))
+    | _ -> resume (Some (L.append [message "assistant" reply] pending, reply))
   in
   match streaming () with
-  | true -> stream_agent input receive complete
-  | false -> complete (run_agent input false)
+  | true -> stream_agent input active receive complete
+  | false -> complete (run_agent input false active)
 
 let compact history =
   match history with
@@ -52,12 +52,24 @@ let compact history =
     let request = message "user"
       "Summarise this conversation for continuation. Preserve the user's goals, constraints, decisions, work done, relevant paths and remaining tasks. Only return the concise summary." in
     let input = J.Array (L.rev (L.append [request] history)) in
-    let summary = Core.String.strip (run_agent (J.to_string input) true) in
+    let summary = Core.String.strip (run_agent (J.to_string input) true false) in
     match summary with
     | "" -> prerr_endline "Compaction failed. Previous history retained."; history
     | _ ->
       display summary;
       [message "assistant" summary; message "user" "Summarise our previous conversation."]
+
+let turn history line active count resume =
+  send history (Goals.prepare line) active (fun result ->
+    match result with
+    | None ->
+      prerr_endline "Turn failed. Previous history retained.";
+      (match active with true -> Goals.stop "(error)" | false -> ());
+      resume history
+    | Some (updated, reply) ->
+      match Goals.next active count reply with
+      | None -> resume updated
+      | Some request -> turn updated request active (Int.add count 1) resume)
 
 let prompt history =
   print_string "you › ";
@@ -68,27 +80,25 @@ let prompt history =
   | Some "/status" -> review "status"; prompt history
   | Some "/log" -> review "log"; prompt history
   | Some "/compact" -> prompt (compact history)
-  | Some "/new" -> prompt []
+  | Some "/new" -> Goals.reset (); prompt []
   | Some "" -> prompt history
   | Some line ->
     match Jobs.handle line with
     | true -> prompt history
     | false ->
-      send history line (fun result -> match result with
-      | Some next -> prompt next
-      | None ->
-        prerr_endline "Turn failed. Previous history retained.";
-        prompt history)
+      match Goals.handle line with
+      | None -> prompt history
+      | Some (active, request) -> turn history request active 0 prompt
 
 let _ =
   match argv () with
   | [] ->
-    print_endline "Prigh   /diff   /status   /log   /bg   /jobs   /output   /kill   /compact   /new   /quit";
+    print_endline "Prigh   /diff   /status   /log   /bg   /jobs   /output   /kill   /goal   /remind   /compact   /new   /quit";
     prompt []
   | ["--sessions"] -> Web_client.list_sessions ()
   | ["--session"] -> prerr_endline "Expected session ID or new"; exit 1
   | Cons * ("--session", Cons * (id, args)) -> Web_client.connect id args
   | args ->
-    send [] (Core.String.concat " " args) (fun result -> match result with
+    send [] (Core.String.concat " " args) false (fun result -> match result with
     | Some _ -> ()
     | None -> exit 1)

@@ -31,9 +31,16 @@ export function streaming() {
   return interactive && isatty(1) && process.env.PRIGH_STREAM !== '0'
 }
 
-export function streamAgent(history, receive, done) {
+function agentEnv(goal) {
+  const env = {...process.env}
+  delete env.PRIGH_GOAL
+  if (goal) env.PRIGH_GOAL = '1'
+  return env
+}
+
+export function streamAgent(history, goal, receive, done) {
   const child = spawn(process.execPath, [agent], {
-    env: {...process.env, PRIGH_INTERACTIVE: '1', PRIGH_STREAM: '1'},
+    env: {...agentEnv(goal), PRIGH_INTERACTIVE: '1', PRIGH_STREAM: '1'},
     stdio: ['pipe', 'pipe', 'inherit', 'pipe']
   })
   let failed = false
@@ -72,14 +79,14 @@ export function streamAgent(history, receive, done) {
   child.stdin.end(Buffer.from(history + '\n', 'latin1'))
 }
 
-export function runAgent(history, compact) {
+export function runAgent(history, compact, goal) {
   if (compact && process.env.PRIGH_FAUX === '1') {
     console.error('Compaction requires a provider.')
     return ''
   }
   const child = spawnSync(process.execPath, [agent], {
     env: {
-      ...process.env,
+      ...agentEnv(goal),
       ...(compact ? {PRIGH_MODE: 'chat'} : {}),
       PRIGH_STREAM: '0',
       PRIGH_INTERACTIVE: interactive ? '1' : '0'

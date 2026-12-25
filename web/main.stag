@@ -19,6 +19,7 @@ external set_value : string -> string -> unit = "setValue" [@@js]
 external dialog : bool -> unit = "dialog" [@@js]
 external input : unit -> string = "input" [@@js]
 external fill : string -> unit = "fill" [@@js]
+external reveal : string -> unit = "reveal" [@@js]
 external focus : unit -> unit = "focusInput" [@@js]
 external cancel_poll : unit -> unit = "cancelPoll" [@@js]
 external bind : (string -> string -> unit) -> (string -> bool -> bool -> bool -> bool) -> (bool -> unit) -> unit = "bind" [@@js]
@@ -75,11 +76,39 @@ let show_settings obj =
     | "chat" -> "Chat · read-only" | "plan" -> "Plan · read-only" | _ -> "")
 
 let name obj = match get "title" obj with "" -> "New session" | s -> s
-let message role content =
-  match role with
-  | "user" -> M.join ["<article class=\"user\">"; M.escape content; "</article>"]
-  | _ -> M.join ["<article class=\"assistant\"><strong class=\"author\">Prigh</strong>";
-                 M.render content; "</article>"]
+let target = Ptr.make ""
+let message index button role content =
+  let cls = match role with "user" -> "user" | _ -> "assistant" in
+  let body = match role with
+    | "user" -> M.escape content
+    | _ -> M.join ["<strong class=\"author\">Prigh</strong>"; M.render content]
+  in
+  let attrs = match index with "" -> "" | _ -> M.join [" id=\"message-"; index; "\" tabindex=\"-1\""] in
+  M.join ["<article class=\""; cls; "\""; attrs; ">"; button; body; "</article>"]
+
+let transcript obj =
+  let pins = match field "pins" obj with J.Array xs -> xs | _ -> [] in
+  let links = Ptr.make [] in
+  let row index m =
+    let i = Int.to_string index in
+    let n = Int.to_string (Int.succ index) in
+    let pinned = L.find (fun p -> match p with J.Number v -> S.equal i v | _ -> false) pins in
+    let state = match pinned with None -> "false" | Some _ -> "true" in
+    let caption = match pinned with
+      | None -> "Pin"
+      | Some _ ->
+        links.* <- L.append links.* [M.join ["<button data-action=\"jump\" data-value=\""; i;
+          "\" aria-label=\"Jump to message "; n; "\">Message "; n; "</button>"]];
+        "Unpin"
+    in
+    let button = M.join ["<button class=\"pin\" id=\"pin-"; i; "\" data-action=\""; caption;
+      "\" data-value=\""; i; "\" aria-pressed=\""; state; "\" aria-label=\"Pin message "; n; "\">"; caption; "</button>"] in
+    message i button (get "role" m) (get "content" m)
+  in
+  let body = match field "messages" obj with J.Array xs -> M.join (L.mapi row xs) | _ -> "" in
+  hide "pins" (match links.* with [] -> true | _ -> false);
+  html "pins" (S.append "Pinned" (M.join links.*)) false;
+  body
 
 let loading (_ : unit) =
   match selected.*, last.* with "", _ -> false | _, "" -> true | _ -> false
@@ -106,10 +135,10 @@ let invalidate (_ : unit) =
   revision.* <- Int.succ revision.*;
   polling.* <- false
 
-let call verb url body success failure =
-  let stamp = revision.* in
+let guarded generation verb url body success failure =
+  let stamp = generation.* in
   request verb url body (fun status raw ->
-    match Int.equal stamp revision.* with
+    match Int.equal stamp generation.* with
     | false -> ()
     | true ->
       let connected = Int.gt status 0 in
@@ -125,6 +154,37 @@ let call verb url body success failure =
          | 2 -> success raw obj
          | _ -> failure (match get "error" obj with "" -> "Request failed" | s -> s))
       | _ -> failure "Invalid server response")
+
+let call verb url body success failure = guarded revision verb url body success failure
+
+let searches = Ptr.make 0
+let hits = Ptr.make []
+let clear_search (_ : unit) =
+  searches.* <- Int.succ searches.*;
+  hits.* <- [];
+  hide "results" true;
+  label "search-status" ""
+
+let search (_ : unit) =
+  clear_search ();
+  match S.strip (read_value "search") with
+  | "" -> ()
+  | term ->
+    let row obj =
+      M.join ["<button data-action=\"hit\" data-value=\""; M.escape (get "id" obj); "\">";
+              M.escape (name obj); "<span>"; M.escape (get "snippet" obj); "</span></button>"]
+    in
+    label "search-status" "Searching…";
+    guarded searches "POST" "/api/search" (J.to_string (J.Object [("query", J.Text term)]))
+      (fun _ data -> match data with
+        | J.Array [] -> label "search-status" "No matching sessions"
+        | J.Array xs ->
+          hits.* <- xs;
+          label "search-status" (M.join ["Matching sessions: "; Int.to_string (L.length xs)]);
+          html "results" (M.join (L.map row xs)) false;
+          hide "results" false
+        | _ -> label "search-status" "Invalid search results")
+      (label "search-status")
 
 let sessions xs =
   let row obj =
@@ -149,7 +209,7 @@ let sessions xs =
 
 let partial obj = match field "busy" obj with J.Bool true -> get "partial" obj | _ -> ""
 let render base text fresh =
-  html "messages" (match text with "" -> base | _ -> M.join [base; message "assistant" text]) fresh
+  html "messages" (match text with "" -> base | _ -> M.join [base; message "" "" "assistant" text]) fresh
 
 let display raw obj =
   match S.equal raw last.* with
@@ -161,17 +221,19 @@ let display raw obj =
     title.* <- name obj;
     label "title" title.*;
     busy.* <- (match field "busy" obj with J.Bool true -> true | _ -> false);
-    let row m = message (get "role" m) (get "content" m) in
-    history.* <- (match field "messages" obj with J.Array xs -> M.join (L.map row xs) | _ -> "");
+    history.* <- transcript obj;
     hide "welcome" (match history.*, busy.* with "", false -> false | _ -> true);
     controls ();
-    render history.* (partial obj) fresh
+    render history.* (partial obj) fresh;
+    (match target.* with "" -> () | id -> target.* <- ""; reveal id)
 
 let reset id =
   invalidate ();
   dialog false;
   show_settings J.Null;
   select id;
+  hide "pins" true;
+  target.* <- "";
   last.* <- "";
   history.* <- "";
   busy.* <- false;
@@ -262,7 +324,7 @@ let send (_ : unit) =
       busy.* <- true;
       controls ();
       hide "welcome" true;
-      sending.* <- M.join [history.*; message "user" content];
+      sending.* <- M.join [history.*; message "" "" "user" content];
       html "messages" sending.* true;
       call "POST" (S.append (path id) "/messages") body
         (fun raw obj -> invalidate (); last.* <- ""; display raw obj; finish ())
@@ -294,6 +356,15 @@ let save_settings (_ : unit) =
   | "" -> start (); create false (fun _ -> update "settings" body) failed
   | _ -> update "settings" body
 
+let pin index pinned =
+  match busy.* with
+  | true -> ()
+  | false ->
+    start ();
+    let body = J.to_string (J.Object [("index", J.Number index); ("pinned", J.Bool pinned)]) in
+    call "POST" (S.append (path selected.*) "/pin") body
+      (fun raw obj -> display raw obj; finish (); reveal (S.append "pin-" index)) failed
+
 let menu state = drawer.* <- state; toggle "drawer" state
 let action kind value =
   match kind, pending.* with
@@ -301,6 +372,22 @@ let action kind value =
   | "close", _ -> menu false
   | "input", _ -> controls ()
   | "prompt", _ -> fill value; controls (); focus ()
+  | "clear-search", _ -> clear_search ()
+  | "search", _ -> search ()
+  | "jump", _ -> reveal (S.append "message-" value)
+  | "hit", false ->
+    (match L.find (fun hit -> S.equal value (get "id" hit)) hits.* with
+     | None -> ()
+     | Some hit ->
+       menu false;
+       reset value;
+       target.* <- (match field "index" hit with
+         | J.Number "-1" -> "title"
+         | J.Number i -> S.append "message-" i
+         | _ -> "");
+       poll ())
+  | "Pin", false -> pin value true
+  | "Unpin", false -> pin value false
   | "filter", _ ->
     query.* <- S.lowercase (S.strip value);
     (match cached.* with J.Array xs -> sessions xs | _ -> ())
