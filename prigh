@@ -7,19 +7,20 @@ mode=terminal
 while (($#)); do
   case "$1" in
     -web|--web) mode=server ;;
-    export) mode=export; shift; break ;;
+    desktop|mcp|delegate|export) mode=$1; shift; break ;;
     acp|--acp) mode=acp ;;
     diff|status|log) mode=review; break ;;
     -faux|--faux) export PRIGH_FAUX=1 ;;
     -cwd|--cwd) PRIGH_WORKSPACE="$(cd "${2:?missing workspace}" && pwd)"; shift ;;
-    -h|--help) echo 'Usage: prigh [-faux] [-cwd DIR] [-web|acp|diff|status|log|--sessions|--session ID|export ID [markdown|json]] [--] [PROMPT]'; exit ;;
+    -h|--help) echo 'Usage: prigh [-faux] [-cwd DIR] [-web|desktop|mcp|delegate|acp|diff|status|log|--sessions|--session ID|export ID [markdown|json]] [--] [PROMPT]'; exit ;;
     --) shift; break ;;
     *) break ;;
   esac
   shift
 done
 cd "$root"
-if [[ ! -f dist/$mode.mjs || ! -f dist/agent.mjs || ( $mode == server && ! -f dist/web.mjs ) ]]; then
+if [[ ! -f dist/$mode.mjs || ! -f dist/agent.mjs ||
+      ( ( $mode == server || $mode == desktop ) && ( ! -f dist/web.mjs || ! -f dist/server.mjs ) ) ]]; then
   make >&2
 fi
 exec node "dist/$mode.mjs" "$@"

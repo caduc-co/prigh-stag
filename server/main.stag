@@ -15,9 +15,23 @@ external load : (string -> string -> unit) -> unit = "loadSessions" [@@js]
 external save : string -> string -> bool = "saveSession" [@@js]
 external remove : string -> unit = "removeSession" [@@js]
 type process = {cancel : unit -> unit}
-external agent : string -> (bool -> string -> unit) -> process = "runAgent" [@@js]
+external agent : string -> int -> (string -> unit) -> (bool -> string -> unit) -> process = "runAgent" [@@js]
 
-type turn = Idle | Running of (request -> unit)
+type running = {stop : request -> unit; partial : unit -> string}
+type turn = Idle | Running of running
+
+(* Bound the entire preview pipe in bytes, including unfinished records. *)
+let preview_limit = 1048576
+type preview = {receive : string -> unit; read : unit -> string}
+let preview (_ : unit) =
+  let text = Ptr.make "" in
+  let receive line =
+    match J.parse line with
+    | Ok (J.Object [("delta", J.Text delta)]) -> text.* <- S.append text.* delta
+    | _ -> ()
+  in
+  {receive = receive; read = (fun (_ : unit) -> text.*)}
+
 type session = {id : string; label : string; messages : list[J.t]; turn : turn}
 
 let idle id label messages = {id = id; label = label; messages = messages; turn = Idle}
@@ -44,8 +58,14 @@ let stored s =
 let fields s = [("id", J.Text s.id); ("title", J.Text (title s))]
 let summary s = J.Object (fields s)
 let detail s =
-  J.Object (L.append (fields s)
-    [("messages", J.Array s.messages); ("busy", J.Bool (busy s))])
+  let base = L.append (fields s)
+    [("messages", J.Array s.messages); ("busy", J.Bool (busy s))] in
+  match s.turn with
+  | Idle -> J.Object base
+  | Running current ->
+    (match current.partial () with
+     | "" -> J.Object base
+     | text -> J.Object (L.append base [("partial", J.Text text)]))
 
 let json r status value = r.reply status "application/json" (J.to_string value)
 let error r status msg = json r status (J.Object [("error", J.Text msg)])
@@ -77,7 +97,8 @@ let main =
   let send r s content =
     let messages = L.append s.messages [message "user" content] in
     let cancelled = Ptr.make false in
-    let child = agent (J.to_string (J.Array messages)) (fun ok output ->
+    let draft = preview () in
+    let child = agent (J.to_string (J.Array messages)) preview_limit draft.receive (fun ok output ->
       match cancelled.* with
       | true -> ()
       | false ->
@@ -96,7 +117,7 @@ let main =
       error r 409 "Turn stopped";
       json stop_request 200 (detail s)
     in
-    put {id = s.id; label = s.label; messages = messages; turn = Running stop_turn}
+    put {id = s.id; label = s.label; messages = messages; turn = Running {stop = stop_turn; partial = draft.read}}
   in
   let route r =
     let missing (_ : unit) = error r 404 "Not found" in
@@ -146,7 +167,7 @@ let main =
     | "POST", [""; "api"; "sessions"; id; "stop"] ->
       lookup id (fun s ->
         match J.parse r.body, s.turn with
-        | Ok (J.Object []), Running stop_turn -> stop_turn r
+        | Ok (J.Object []), Running current -> current.stop r
         | Ok (J.Object []), Idle -> error r 409 "Session is idle"
         | _ -> error r 400 "Expected an empty object")
     | "DELETE", [""; "api"; "sessions"; id] ->

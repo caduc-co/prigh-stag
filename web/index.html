@@ -69,10 +69,15 @@ function resize() {
   draft.style.height = 'auto'
   draft.style.height = draft.scrollHeight + 'px'
 }
+let pollController
 globalThis.__stag_externals = {
+  cancelPoll() { pollController?.abort() },
   request(method, path, body, done) {
     const options = {method, signal: AbortSignal.timeout(method === 'GET' ? 15000 : 1800000)}
-    if (method !== 'GET') options.headers = {'X-Prigh':'1','Content-Type':'application/json'}
+    if (method === 'GET') {
+      pollController = new AbortController()
+      options.signal = AbortSignal.any([options.signal, pollController.signal])
+    } else options.headers = {'X-Prigh':'1','Content-Type':'application/json'}
     if (body) options.body = str(body)
     fetch(str(path), options).then(async r => [BigInt(r.status), bytes(await r.text())])
       .then(args => done(...args), () => done(0n, ''))
@@ -118,8 +123,9 @@ globalThis.__stag_externals = {
       if (!e.isComposing && !e.altKey && key(e.key, e.ctrlKey || e.metaKey, e.shiftKey, e.target === draft))
         e.preventDefault()
     })
-    setInterval(() => { if (!document.hidden) tick() }, 3000)
-    window.addEventListener('focus', () => tick())
+    let ticks = 0
+    setInterval(() => { if (!document.hidden) tick(++ticks % 10 === 0) }, 300)
+    window.addEventListener('focus', () => tick(true))
   }
 }
 </script>

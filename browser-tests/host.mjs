@@ -19,6 +19,17 @@ export function hidden(selector, hasText) {
 export function acceptDialog(value) {
   steps.push(page => { page.once('dialog', dialog => dialog.accept(value)) })
 }
+export function mock(path, body) {
+  steps.push(page => page.route('**' + path, route => route.fulfill({ json: JSON.parse(body) })))
+}
+let release
+export function hold(path) {
+  steps.push(page => {
+    const response = new Promise(resolve => { release = resolve })
+    return page.route('**' + path, async route => route.fulfill({ json: await response }))
+  })
+}
+export function respond(body) { steps.push(() => release(JSON.parse(body))) }
 const ids = new Map()
 export function rememberSession(name) {
   steps.push(async page => {

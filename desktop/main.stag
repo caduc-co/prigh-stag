@@ -1,0 +1,24 @@
+module S = Core.String
+
+external start_server : string -> (string -> unit) -> (unit -> unit) -> unit = "startServer" [@@js]
+external profile : unit -> string = "profile" [@@js]
+external flag : string -> unit = "flag" [@@js]
+external open_window : string -> (bool -> unit) -> unit = "openWindow" [@@js]
+external shutdown : bool -> unit = "shutdown" [@@js]
+
+let ready port =
+  flag (S.append "--user-data-dir=" (profile ()));
+  flag "--no-first-run";
+  flag "--no-default-browser-check";
+  flag "--disable-background-mode";
+  flag "--disable-background-networking";
+  flag "--disable-component-update";
+  flag (S.append "--app=http://127.0.0.1:" port);
+  open_window "chromium" shutdown
+
+let _ =
+  match argv () with
+  | [] -> start_server "0" ready (fun _unit ->
+      prerr_endline "Desktop server stopped unexpectedly";
+      shutdown false)
+  | _ -> prerr_endline "Usage: prigh [-cwd DIR] desktop"; exit 1

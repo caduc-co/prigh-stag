@@ -1,6 +1,6 @@
 import { isUtf8 } from 'node:buffer'
 import { createServer } from 'node:http'
-import { execFile } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -35,17 +35,52 @@ export function saveSession(id, data) {
 }
 export const removeSession = id => unlinkSync(file(id))
 
-export function runAgent(input, done) {
-  const cwd = resolve(process.env.PRIGH_WORKSPACE || process.cwd())
-  const child = execFile(process.execPath, [join(dist, 'agent.mjs')], {
-    cwd, env: { ...process.env, PRIGH_WORKSPACE: cwd },
-    encoding: 'latin1', maxBuffer: 16 * 1024 * 1024
-  }, (error, output) => {
-    done(!error && isUtf8(bytes(output)), output.replace(/\r?\n$/, ''))
+function readLines(pipe, limit, receive) {
+  let remaining = Number(limit)
+  let pending = ''
+  pipe.on('error', () => { remaining = 0 })
+  pipe.on('data', chunk => {
+    // Continue draining after the cap so a writer never blocks on previews.
+    if (!remaining) return
+    const data = chunk.subarray(0, remaining)
+    remaining -= data.length
+    const lines = data.toString('latin1').split('\n')
+    lines[0] = pending + lines[0]
+    pending = lines.pop()
+    if (!remaining) pending = ''
+    for (const line of lines) {
+      if (isUtf8(bytes(line))) receive(line)
+    }
   })
-  child.stdin.on('error', () => child.kill())
+}
+
+export function runAgent(input, limit, receive, done) {
+  const cwd = resolve(process.env.PRIGH_WORKSPACE || process.cwd())
+  const stream = process.env.PRIGH_STREAM !== '0'
+  const child = spawn(process.execPath, [join(dist, 'agent.mjs')], {
+    cwd, env: { ...process.env, PRIGH_WORKSPACE: cwd, PRIGH_STREAM: stream ? '1' : '0' },
+    stdio: ['pipe', 'pipe', 'ignore', stream ? 'pipe' : 'ignore']
+  })
+  let failed = false
+  const cancel = () => { failed = true; child.kill('SIGKILL') }
+  child.on('error', () => { failed = true })
+  child.stdout.on('error', cancel)
+  child.stdin.on('error', cancel)
+  if (stream) readLines(child.stdio[3], limit, receive)
+  const chunks = []
+  let size = 0
+  child.stdout.on('data', chunk => {
+    size += chunk.length
+    if (size > 16 * 1024 * 1024) cancel()
+    else chunks.push(chunk)
+  })
+  child.once('close', code => {
+    const output = Buffer.concat(chunks)
+    if (failed || code !== 0 || !isUtf8(output)) done(false, '')
+    else done(true, output.toString('latin1').replace(/\r?\n$/, ''))
+  })
   child.stdin.end(bytes(input + '\n'))
-  return { cancel: () => { child.kill('SIGKILL') } }
+  return { cancel }
 }
 
 export function serve(handle) {

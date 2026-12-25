@@ -7,6 +7,9 @@ external remember_session : string -> unit = "rememberSession" [@@js]
 external visit_session : string -> unit = "visitSession" [@@js]
 external accept_dialog : string -> unit = "acceptDialog" [@@js]
 external reload : unit -> unit = "reload" [@@js]
+external mock : string -> string -> unit = "mock" [@@js]
+external hold : string -> unit = "hold" [@@js]
+external respond : string -> unit = "respond" [@@js]
 external run : unit -> unit = "run" [@@js]
 
 let prompt = "read proof.txt"
@@ -43,6 +46,37 @@ let original_prompt = "read original.txt"
 let original_reply = "Original history only"
 let branch_prompt = "read branch.txt"
 let branch_reply = "Branch history only"
+
+let check_stream _unit =
+  let detail = "/api/sessions/mock" in
+  let final = "{\"id\":\"mock\",\"busy\":false,\"messages\":[{\"role\":\"user\",\"content\":\"test stream\"},{\"role\":\"assistant\",\"content\":\"Final reply\"}]}" in
+  mock "/api/sessions" "[{\"id\":\"mock\"}]";
+  mock detail "{\"id\":\"mock\",\"title\":\"Ready\",\"messages\":[]}";
+  hold "/api/sessions/mock/messages";
+  reload ();
+  visible "#title" "Ready";
+  fill "#draft" "test stream";
+  click "#send";
+  mock detail "{\"id\":\"mock\",\"busy\":true,\"messages\":[],\"partial\":\"**Working**\"}";
+  visible ".assistant strong" "Working";
+  visible ".user" "test stream";
+  visible "#stop" "Stop";
+  mock detail "{\"id\":\"mock\",\"busy\":true,\"messages\":[],\"partial\":\"**Working** on it\"}";
+  visible ".assistant" "Working on it";
+  mock detail final;
+  respond final;
+  visible ".assistant" "Final reply";
+  hidden ".assistant" "Working";
+  hidden "#stop" "Stop";
+  mock detail "{\"id\":\"mock\",\"busy\":true,\"messages\":[],\"partial\":\"**Resumed**\"}";
+  reload ();
+  visible ".assistant strong" "Resumed";
+  hold "/api/sessions/mock/stop";
+  click "#stop";
+  mock detail final;
+  respond final;
+  hidden ".assistant" "Resumed";
+  visible ".assistant" "Final reply"
 
 let main =
   fixture "original.txt" original_reply;
@@ -84,4 +118,5 @@ let main =
   visible "#sessions" "No sessions yet";
   reload ();
   visible "#sessions" "No sessions yet";
+  check_stream ();
   run ()

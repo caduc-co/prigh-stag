@@ -5,6 +5,8 @@ import {execFileSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 import {randomUUID} from 'node:crypto'
 import { createInterface } from 'node:readline'
+import {Readable} from 'node:stream'
+import {Socket} from 'node:net'
 
 // Stag strings carry UTF-8 bytes in Latin-1 code units.
 const bytes = s => Buffer.from(s).toString('latin1')
@@ -21,14 +23,36 @@ export async function agentStart(run) {
   process.exitCode = 1
 }
 
-export async function agentPost(url, headers, body, receive) {
+let preview
+export function agentPreview(line) {
+  if (!preview) {
+    preview = new Socket({fd: 3, readable: false, writable: true})
+    preview.on('error', () => preview.destroy())
+    preview.unref()
+  }
+  if (!preview.destroyed) preview.write(Buffer.from(line, 'latin1'))
+}
+
+export async function agentPost(url, headers, body, streaming, line, finish, receive) {
   try {
     const res = await fetch(text(url), {
       method: 'POST', headers: JSON.parse(text(headers)), body: text(body),
       redirect: 'error', signal: AbortSignal.timeout(90000)
     })
     if (!res.ok) throw Error('HTTP ' + res.status)
-    receive(bytes(await res.text()))
+    if (streaming && /^text\/event-stream\b/i.test(res.headers.get('content-type'))) {
+      const input = Readable.fromWeb(res.body)
+      try {
+        for await (const part of createInterface({input, crlfDelay: Infinity})) {
+          if (line(bytes(part))) break
+        }
+        finish()
+      } finally {
+        input.destroy()
+      }
+    } else {
+      receive(bytes(await res.text()))
+    }
   } catch (err) {
     console.error(err.message)
     process.exitCode = 1

@@ -17,7 +17,8 @@ external set_session : string -> unit = "setSession" [@@js]
 external input : unit -> string = "input" [@@js]
 external fill : string -> unit = "fill" [@@js]
 external focus : unit -> unit = "focusInput" [@@js]
-external bind : (string -> string -> unit) -> (string -> bool -> bool -> bool -> bool) -> (unit -> unit) -> unit = "bind" [@@js]
+external cancel_poll : unit -> unit = "cancelPoll" [@@js]
+external bind : (string -> string -> unit) -> (string -> bool -> bool -> bool -> bool) -> (bool -> unit) -> unit = "bind" [@@js]
 
 let api = "/api/sessions"
 let path id = M.join [api; "/"; encode id]
@@ -30,6 +31,8 @@ let pending = Ptr.make false
 let busy = Ptr.make false
 let drawer = Ptr.make false
 let revision = Ptr.make 0
+let sending = Ptr.make ""
+let preview = Ptr.make ""
 let polling = Ptr.make false
 let poll_error = Ptr.make false
 let last = Ptr.make ""
@@ -67,6 +70,9 @@ let controls (_ : unit) =
   disable "send" (match S.strip (input ()) with "" -> true | _ -> (match loading () with true -> true | false -> locked))
 
 let invalidate (_ : unit) =
+  cancel_poll ();
+  sending.* <- "";
+  preview.* <- "";
   revision.* <- Int.succ revision.*;
   polling.* <- false
 
@@ -111,6 +117,10 @@ let sessions xs =
   | true -> ()
   | false -> list_html.* <- content; html "sessions" content false
 
+let partial obj = match field "busy" obj with J.Bool true -> get "partial" obj | _ -> ""
+let render base text fresh =
+  html "messages" (match text with "" -> base | _ -> M.join [base; message "assistant" text]) fresh
+
 let display raw obj =
   match S.equal raw last.* with
   | true -> ()
@@ -124,7 +134,7 @@ let display raw obj =
     history.* <- (match field "messages" obj with J.Array xs -> M.join (L.map row xs) | _ -> "");
     hide "welcome" (match history.*, busy.* with "", false -> false | _ -> true);
     controls ();
-    html "messages" history.* fresh
+    render history.* (partial obj) fresh
 
 let reset id =
   invalidate ();
@@ -138,8 +148,22 @@ let reset id =
   controls ()
 
 let poll (_ : unit) =
-  match pending.*, polling.* with
-  | false, false ->
+  match pending.*, polling.*, sending.* with
+  | true, false, base ->
+    (match base with
+     | "" -> ()
+     | _ ->
+       polling.* <- true;
+       let done_poll (_ : unit) = polling.* <- false in
+       (* Keep the optimistic turn until the POST supplies the definitive history. *)
+       call "GET" (path selected.*) "" (fun _ obj ->
+         done_poll ();
+         let text = partial obj in
+         match text, S.equal text preview.* with
+         | "", _ -> ()
+         | _, true -> ()
+         | _ -> preview.* <- text; render base text false) (fun _ -> done_poll ()))
+  | false, false, _ ->
     polling.* <- true;
     let failed reason = polling.* <- false; poll_error.* <- true; error reason in
     let complete (_ : unit) =
@@ -156,7 +180,7 @@ let poll (_ : unit) =
          | Some _ -> ()
          | None ->
            (match xs with
-            | Cons *(obj, _) -> reset (get "id" obj)
+            | Cons *(obj, _) -> reset (get "id" obj); polling.* <- true
             | [] -> (match selected.* with "" -> () | _ -> reset "")));
         sessions xs;
         (match selected.* with
@@ -191,6 +215,7 @@ let send (_ : unit) =
     start ();
     fill "";
     let restore reason =
+      invalidate ();
       busy.* <- false;
       fill (match input () with "" -> content | draft -> M.join [content; "\n"; draft]);
       html "messages" history.* false;
@@ -202,9 +227,10 @@ let send (_ : unit) =
       busy.* <- true;
       controls ();
       hide "welcome" true;
-      html "messages" (M.join [history.*; message "user" content]) true;
+      sending.* <- M.join [history.*; message "user" content];
+      html "messages" sending.* true;
       call "POST" (S.append (path id) "/messages") body
-        (fun raw obj -> last.* <- ""; display raw obj; finish ())
+        (fun raw obj -> invalidate (); last.* <- ""; display raw obj; finish ())
         restore
     in
     (match selected.* with "" -> create post restore | id -> post id)
@@ -261,4 +287,5 @@ let key k modifier shift typing =
   | "Escape", _, _, _ -> menu false; true
   | _ -> false
 
-let main = bind action key poll; controls (); poll ()
+let tick regular = match regular, busy.* with false, false -> () | _ -> poll ()
+let main = bind action key tick; controls (); poll ()

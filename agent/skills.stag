@@ -1,0 +1,103 @@
+module S = Core.String
+module L = Core.List
+
+external read_file : string -> result[string, string] = "agentRead" [@@js]
+external list_files : string -> result[string, string] = "agentList" [@@js]
+
+type skill = {name : string; path : string; description : string; manual : bool}
+
+let unquote s =
+  match Int.gt (S.length s) 1 with
+  | false -> s
+  | true ->
+    match S.get s 0, S.get s (Int.sub (S.length s) 1) with
+    | '"', '"' | '\'', '\'' -> S.drop_suffix (S.drop_prefix s 1) 1
+    | _ -> s
+
+let metadata raw =
+  let lines rest =
+    match rest with
+    | [] -> []
+    | Cons *(line, tail) ->
+      match S.strip line with
+      | "---" -> []
+      | _ ->
+        match S.index line ':' with
+        | None -> lines tail
+        | Some i ->
+          let key = S.strip (S.prefix line i) in
+          let value = S.strip (S.drop_prefix line (Int.add i 1)) in
+          L.append [(key, unquote value)] (lines tail)
+  in
+  match S.split_on_char '\n' (S.prefix raw (Core.Int.min 8192 (S.length raw))) with
+  | Cons *(first, tail) ->
+    (match S.strip first with "---" -> lines tail | _ -> [])
+  | _ -> []
+
+let discover (_ : unit) =
+  let remaining = Ptr.make 128 in
+  let known = Ptr.make [] in
+  let visit depth dir fallback =
+    match Int.lt depth 0, Int.lt remaining.* 1 with
+    | true, _ | _, true -> ()
+    | _ ->
+      remaining.* <- Int.sub remaining.* 1;
+      match list_files dir with
+      | Error _ -> ()
+      | Ok raw ->
+        let files = S.split_on_char '\n' raw in
+        let path = S.append dir "/SKILL.md" in
+        (match L.mem S.equal "SKILL.md" files with
+         | false -> ()
+         | true ->
+           match read_file path with
+           | Error _ -> ()
+           | Ok body ->
+             let attrs = metadata body in
+             let attr k d =
+               match L.assoc S.equal k attrs with
+               | Some v -> v
+               | None -> d
+             in
+             let name = attr "name" fallback in
+             let skill = {name = name; path = path; description = attr "description" "";
+               manual = S.equal (attr "disable-model-invocation" "") "true"} in
+             match L.assoc S.equal name known.* with
+             | None -> known.* <- L.append known.* [(name, skill)]
+             | Some _ -> ());
+        L.iter (fun file ->
+          match S.ends_with "/" file with
+          | false -> ()
+          | true ->
+            let child = S.drop_suffix file 1 in
+            visit (Int.sub depth 1) (S.concat "/" [dir; child]) child) files
+  in
+  L.iter (fun root -> visit 4 (S.append root "/skills") "skills")
+    [".prigh"; ".claude"; ".agents"];
+  known.*
+
+let listing all skills =
+  let describe pair =
+    match pair with
+    | _, skill ->
+      match all, skill.manual with
+      | false, true -> None
+      | _ -> Some (S.concat "  " [S.append "/skill:" skill.name; skill.description; skill.path])
+  in
+  S.concat "\n" (L.filter_map describe skills)
+
+let expand line skills =
+  let rest = S.drop_prefix line 7 in
+  let parts =
+    match S.index rest ' ' with
+    | None -> (rest, "")
+    | Some i -> (S.prefix rest i, S.drop_prefix rest (Int.add i 1))
+  in
+  match parts with
+  | name, args ->
+    match L.assoc S.equal name skills with
+  | None -> Error (S.append "Unknown skill. Run /skills to list available skills. " name)
+  | Some skill ->
+    match read_file skill.path with
+    | Error e -> Error e
+    | Ok body -> Ok (S.concat "\n" [body; args])

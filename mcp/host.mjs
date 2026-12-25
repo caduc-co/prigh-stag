@@ -1,0 +1,63 @@
+import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
+import { createInterface } from 'node:readline'
+
+// Stag strings carry UTF-8 bytes in Latin-1 code units.
+const bytes = s => Buffer.from(s).toString('latin1')
+const text = s => Buffer.from(s, 'latin1').toString()
+const read = path => new TextDecoder('utf8', {fatal: true}).decode(readFileSync(path))
+function fail(message) {
+  console.error(message)
+  process.exit(1)
+}
+
+export const mcpArgs = () => bytes(JSON.stringify(process.argv.slice(2)))
+export const mcpInput = () => bytes(read(0))
+export function mcpConfig() {
+  const file = process.env.PRIGH_MCP_CONFIG
+  if (!file || !isAbsolute(file)) fail('Set PRIGH_MCP_CONFIG to an absolute file path')
+  try { return bytes(read(file)) }
+  catch { fail('Cannot read PRIGH_MCP_CONFIG') }
+}
+
+// The client visits one server at a time.
+let active
+process.on('exit', () => active?.child.kill('SIGKILL'))
+
+export function mcpOpen(raw, receive) {
+  const {command, args = [], env = {}} = JSON.parse(text(raw))
+  let child
+  try {
+    child = spawn(command, args, {
+      env: {PATH: process.env.PATH, ...env},
+      stdio: ['pipe', 'pipe', 'ignore']
+    })
+  } catch { fail('Cannot start MCP server') }
+  const timer = setTimeout(() => fail('MCP server timed out'), 60000)
+  active = {child, timer}
+  const stopped = () => {
+    if (active?.child === child) fail('MCP server stopped before replying')
+  }
+  child.on('error', stopped)
+  child.stdin.on('error', stopped)
+  createInterface({input: child.stdout, crlfDelay: Infinity})
+    .on('error', stopped)
+    .on('close', stopped)
+    .on('line', line => {
+      if (active?.child === child) receive(bytes(line))
+    })
+}
+
+export function mcpSend(line) {
+  active.child.stdin.write(text(line) + '\n')
+}
+
+export function mcpClose() {
+  const {child, timer} = active
+  active = undefined
+  clearTimeout(timer)
+  child.stdin.end()
+  const kill = setTimeout(() => child.kill('SIGKILL'), 500)
+  child.once('close', () => clearTimeout(kill))
+}

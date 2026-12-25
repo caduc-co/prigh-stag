@@ -1,0 +1,39 @@
+module J = Serialization.Json
+module S = Core.String
+module L = Core.List
+
+external start : (string -> unit) -> unit = "delegateStart" [@@js]
+external children : array[string] -> (array[string] -> unit) -> unit = "delegateChildren" [@@js]
+
+let invalid reason =
+  prerr_endline reason;
+  exit 2
+
+let conversation task =
+  match task with
+  | J.Text s ->
+    (match S.strip s with
+     | "" -> invalid "Blank task"
+     | _ -> J.to_string (J.Array [J.Object [("role", J.Text "user"); ("content", task)]]))
+  | _ -> invalid "Expected a string task"
+
+let answer s =
+  match S.ends_with "\n" s with
+  | true -> S.drop_suffix s 1
+  | false -> s
+
+let run line =
+  match J.parse line with
+  | Ok (J.Object [("task", task)]) ->
+    children [|conversation task|] (fun replies -> print_endline (answer replies.[0]))
+  | Ok (J.Object [("tasks", J.Array tasks)]) ->
+    (match L.length tasks with
+     | 1 | 2 | 3 | 4 | 5 | 6 ->
+       let inputs = Array.of_list (L.map conversation tasks) in
+       children inputs (fun replies ->
+         let results = L.map (fun s -> J.Text (answer s)) (Array.to_list replies) in
+         print_endline (J.to_string (J.Array results)))
+     | _ -> invalid "Expected 1 to 6 tasks")
+  | _ -> invalid "Expected JSON with task or tasks"
+
+let main = start run

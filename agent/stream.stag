@@ -1,0 +1,187 @@
+module J = Serialization.Json
+module S = Core.String
+module L = Core.List
+
+external env : string -> string = "agentEnv" [@@js]
+external preview : string -> unit = "agentPreview" [@@js]
+external request : string -> string -> string -> bool -> (string -> bool) ->
+  (unit -> unit) -> (string -> unit) -> unit = "agentPost" [@@js]
+
+let fail msg =
+  prerr_endline msg;
+  exit 1
+
+let parse raw =
+  match J.parse raw with
+  | Ok v -> v
+  | Error _ -> fail "Invalid stream JSON"
+
+let field obj key =
+  match obj with
+  | J.Object fields ->
+    (match L.assoc S.equal key fields with Some v -> v | None -> J.Null)
+  | _ -> J.Null
+
+let get obj key =
+  match field obj key with J.Text s -> s | _ -> ""
+
+let index obj =
+  match field obj "index" with J.Number n -> n | _ -> "0"
+
+let add parts s =
+  match s with
+  | "" -> ()
+  | _ -> parts.* <- L.append [s] parts.*
+
+let join parts = S.concat "" (L.rev parts.*)
+
+let emit parts s =
+  match s with
+  | "" -> ()
+  | _ ->
+    add parts s;
+    preview (S.append (J.to_string (J.Object [("delta", J.Text s)])) "\n")
+
+(* OpenAI may interleave fragments from several calls in one choice. *)
+type call = {id : ptr[list[string]]; name : ptr[list[string]]; args : ptr[list[string]]}
+
+let openai _ =
+  let content = Ptr.make [] in
+  let calls = Ptr.make [] in
+  let fragment item =
+    let key = index item in
+    let call =
+      match L.assoc S.equal key calls.* with
+      | Some c -> c
+      | None ->
+        let c = {id = Ptr.make []; name = Ptr.make []; args = Ptr.make []} in
+        calls.* <- L.append calls.* [(key, c)];
+        c
+    in
+    let fn = field item "function" in
+    add call.id (get item "id");
+    add call.name (get fn "name");
+    add call.args (get fn "arguments")
+  in
+  let choice c =
+    match index c with
+    | "0" ->
+      let delta = field c "delta" in
+      emit content (get delta "content");
+      (match field delta "tool_calls" with J.Array xs -> L.iter fragment xs | _ -> ())
+    | _ -> ()
+  in
+  let event obj =
+    match field obj "choices" with
+    | J.Array xs -> L.iter choice xs; false
+    | _ -> fail "Missing stream choices"
+  in
+  let tool pair =
+    let c = match pair with (_, value) -> value in
+    let fn = J.Object [("name", J.Text (join c.name)); ("arguments", J.Text (join c.args))] in
+    J.Object [("id", J.Text (join c.id)); ("type", J.Text "function"); ("function", fn)]
+  in
+  let finish _ =
+    let text = match content.* with [] -> J.Null | _ -> J.Text (join content) in
+    let msg = J.Object [("role", J.Text "assistant"); ("content", text);
+      ("tool_calls", J.Array (L.map tool calls.*))] in
+    J.Object [("choices", J.Array [J.Object [("message", msg)]])]
+  in
+  (event, finish)
+
+(* Anthropic sends consecutive blocks. Parse input only once the block closes. *)
+let anthropic _ =
+  let blocks = Ptr.make [] in
+  let active = Ptr.make None in
+  let parts = Ptr.make [] in
+  let current obj =
+    match active.* with
+    | None -> fail "Missing content block"
+    | Some (key, block) ->
+      match S.equal key (index obj) with
+      | true -> block
+      | false -> fail "Unexpected block index"
+  in
+  let close obj =
+    let block = current obj in
+    let value =
+      match get block "type" with
+      | "text" -> J.Object [("type", J.Text "text"); ("text", J.Text (join parts))]
+      | "tool_use" ->
+        let input = match parts.* with [] -> field block "input" | _ -> parse (join parts) in
+        J.Object [("type", J.Text "tool_use"); ("id", field block "id");
+          ("name", field block "name"); ("input", input)]
+      | _ -> block
+    in
+    blocks.* <- L.append [value] blocks.*;
+    active.* <- None;
+    parts.* <- []
+  in
+  let event obj =
+    match get obj "type", active.* with
+    | "content_block_start", None ->
+      let block = field obj "content_block" in
+      active.* <- Some (index obj, block);
+      emit parts (get block "text");
+      false
+    | "content_block_delta", _ ->
+      let block = current obj in
+      let d = field obj "delta" in
+      (match get block "type", get d "type" with
+       | "text", "text_delta" -> emit parts (get d "text")
+       | "tool_use", "input_json_delta" -> add parts (get d "partial_json")
+       | _ -> fail "Unsupported content delta");
+      false
+    | "content_block_stop", _ -> close obj; false
+    | "message_stop", None -> true
+    | "message_start", _ | "message_delta", _ | "ping", _ -> false
+    | _ -> fail "Unexpected stream event"
+  in
+  (event, fun _ -> J.Object [("content", J.Array (L.rev blocks.*))])
+
+let post url headers body receive =
+  let enabled = S.equal (env "PRIGH_STREAM") "1" in
+  let payload =
+    match enabled with
+    | false -> body
+    | true ->
+      match parse body with
+      | J.Object fields -> J.to_string (J.Object (L.append [("stream", J.Bool true)] fields))
+      | _ -> fail "Invalid request"
+  in
+  let claude = S.equal (S.lowercase (env "PRIGH_PROVIDER")) "anthropic" in
+  let decoder = match claude with true -> anthropic () | false -> openai () in
+  match decoder with (event, response) ->
+  let data = Ptr.make [] in
+  let complete = Ptr.make false in
+  let dispatch _ =
+    match data.* with
+    | [] -> ()
+    | lines ->
+      let raw = S.strip (S.concat "\n" (L.rev lines)) in
+      data.* <- [];
+      match raw, claude with
+      | "[DONE]", false -> complete.* <- true
+      | "", _ -> ()
+      | _ ->
+        let obj = parse raw in
+        match field obj "error" with
+        | J.Null -> complete.* <- event obj
+        | _ -> fail "Provider stream error"
+  in
+  let line s =
+    (match s with
+     | "" -> dispatch ()
+     | _ ->
+       match S.starts_with "data:" s with
+       | true -> add data (S.drop_prefix s 5)
+       | false -> ());
+    complete.*
+  in
+  let finish _ =
+    dispatch ();
+    match complete.* with
+    | true -> receive (J.to_string (response ()))
+    | false -> fail "Incomplete provider stream"
+  in
+  request url headers payload enabled line finish receive

@@ -3,7 +3,7 @@ module S = Core.String
 module L = Core.List
 
 external start : (string -> unit) -> unit = "agentStart" [@@js]
-external post : string -> string -> string -> (string -> unit) -> unit = "agentPost" [@@js]
+external extension : string -> string -> string -> string -> result[string, string] = "runExtension" [@@js]
 external env : string -> string = "agentEnv" [@@js]
 external review : string -> result[string, string] = "agentReview" [@@js]
 external read : string -> result[string, string] = "agentRead" [@@js]
@@ -110,6 +110,28 @@ let edit path old replacement =
            | Ok file -> write path file data (S.concat "" [before; fresh; rest]))
   | _ -> Error "Missing new text"
 
+let delegate_enabled = S.equal (env "PRIGH_DELEGATE") "1"
+
+(* MCP tools can have arbitrary side effects. They require separate opt-in. *)
+let mcp_enabled =
+  match mode, env "PRIGH_ALLOW_MCP", env "PRIGH_MCP_CONFIG" with
+  | "auto-edit", "1", config -> S.starts_with "/" config
+  | _ -> false
+
+let invoke name args =
+  match name, delegate_enabled, mcp_enabled with
+  | "subagent", true, _ ->
+    (match S.strip (get args "task") with
+     | "" -> Error "Expected a task"
+     | task -> extension name "" "" (J.to_string (J.Object [("task", J.Text task)])))
+  | "mcp_list", _, true -> extension name "" "" "{}"
+  | "mcp_call", _, true ->
+    (match J.parse (get args "arguments") with
+     | Ok (J.Object fields) ->
+       extension name (get args "server") (get args "tool") (J.to_string (J.Object fields))
+     | _ -> Error "Expected arguments encoded as a JSON object string")
+  | _ -> Error "Tool disabled"
+
 let tool name args =
   let path = get args "path" in
   match name with
@@ -119,6 +141,7 @@ let tool name args =
      | "" -> Error "Missing query"
      | q -> search (fallback path ".") q)
   | "read" -> read path
+  | "subagent" | "mcp_call" | "mcp_list" -> invoke name args
   | "diff" | "status" -> review name
   | "edit" ->
     let fresh =
@@ -187,11 +210,26 @@ let schemas anthropic =
     schema "list" "List a workspace directory" ["path"] [];
     schema "read" "Read a workspace text file" ["path"] ["path"];
     schema "search" "Find literal text recursively" ["query"; "path"] ["query"]] in
+  let delegated =
+    match delegate_enabled with
+    | false -> basic
+    | true -> L.append basic [
+        schema "subagent" "Ask a separate read-only agent to investigate a workspace task" ["task"] ["task"]]
+  in
+  let available =
+    match mcp_enabled with
+    | false -> delegated
+    | true ->
+      let keys = ["server"; "tool"; "arguments"] in
+      L.append delegated [
+        schema "mcp_list" "List configured MCP servers and their tools and input schemas" [] [];
+        schema "mcp_call" "Run a listed MCP tool. Encode arguments as a JSON object string." keys keys]
+  in
   match editing with
-  | false -> J.Array basic
+  | false -> J.Array available
   | true ->
     let keys = ["path"; "old"; "new"] in
-    J.Array (L.append basic [schema "edit" "Replace unique old text with new text" keys keys])
+    J.Array (L.append available [schema "edit" "Replace unique old text with new text" keys keys])
 
 let result_text name args =
   match tool name args with
@@ -241,10 +279,12 @@ let online input_history =
         L.append [message "system" (J.Text note)] input_history
       | Error _ -> input_history
   in
+  let provider = S.lowercase (env "PRIGH_PROVIDER") in
+  let deepseek = S.equal provider "deepseek" in
   let anthropic =
     match S.lowercase (env "PRIGH_PROVIDER") with
     | "anthropic" -> true
-    | "" | "openai" | "openai-compatible" -> false
+    | "" | "openai" | "openai-compatible" | "deepseek" -> false
     | _ -> fail "Unknown PRIGH_PROVIDER"
   in
   let choose a b =
@@ -252,10 +292,13 @@ let online input_history =
     | true -> a
     | false -> b
   in
-  let key_name = choose "ANTHROPIC_API_KEY" "OPENAI_API_KEY" in
+  let compatible standard alternative =
+    match deepseek with true -> alternative | false -> standard
+  in
+  let key_name = choose "ANTHROPIC_API_KEY" (compatible "OPENAI_API_KEY" "DEEPSEEK_API_KEY") in
   let key = env key_name in
-  let base = env (choose "ANTHROPIC_BASE_URL" "OPENAI_BASE_URL") in
-  let url = endpoint (fallback base (choose "https://api.anthropic.com" "https://api.openai.com"))
+  let base = env (choose "ANTHROPIC_BASE_URL" (compatible "OPENAI_BASE_URL" "DEEPSEEK_BASE_URL")) in
+  let url = endpoint (fallback base (choose "https://api.anthropic.com" (compatible "https://api.openai.com" "https://api.deepseek.com")))
     (choose "/messages" "/chat/completions") in
   let auth =
     match key, base, anthropic with
@@ -265,7 +308,7 @@ let online input_history =
     | _, _, false -> [("authorization", J.Text (S.append "Bearer " key))]
   in
   let headers = J.to_string (J.Object (L.append auth [("content-type", J.Text "application/json")])) in
-  let model = fallback (env "PRIGH_MODEL") (choose "claude-sonnet-4-6" "gpt-4o-mini") in
+  let model = fallback (env "PRIGH_MODEL") (choose "claude-sonnet-4-6" (compatible "gpt-4o-mini" "deepseek-chat")) in
   let system m = S.equal (get m "role") "system" in
   let systems = L.filter system history in
   let instructions = S.concat "\n" (L.map (fun m -> get m "content") systems) in
@@ -311,7 +354,7 @@ let online input_history =
           | J.Null | J.Array [] -> answer (get assistant "content")
           | v -> continue assistant (array v)
     in
-    post url headers body receive
+    Stream.post url headers body receive
   in
   let conversation = L.filter (fun m -> Bool.not (system m)) history in
   loop (choose conversation history) (match mode with | "chat" -> 0 | _ -> 12)
@@ -327,12 +370,31 @@ let run line =
   match L.last history with
   | None -> fail "Empty conversation"
   | Some latest ->
-    match get latest "role", env "PRIGH_FAUX" with
+    (match get latest "role", env "PRIGH_FAUX" with
     | "user", "1" ->
       (match mode with
        | "chat" -> print_endline (S.append "Faux: " (get latest "content"))
        | _ -> faux (get latest "content"))
-    | "user", _ -> online history
-    | _ -> fail "Expected a final user message"
+    | "user", _ ->
+      (match mode with
+      | "chat" -> online history
+      | _ ->
+        let skills = Skills.discover () in
+        let line = get latest "content" in
+        match line, S.starts_with "/skill:" line with
+        | "/skills", _ -> print_endline (fallback (Skills.listing true skills) "No workspace skills")
+        | _, true ->
+          (match Skills.expand line skills with
+           | Error e -> fail e
+           | Ok expanded ->
+             let prev = L.take (Int.sub (L.length history) 1) history in
+             online (L.append prev [message "user" (J.Text expanded)]))
+        | _ ->
+          match Skills.listing false skills with
+          | "" -> online history
+          | summary ->
+            let note = S.append "Workspace skills. Read the matching SKILL.md before using one.\n" summary in
+            online (L.append [message "system" (J.Text note)] history))
+    | _ -> fail "Expected a final user message")
 
 let main = start run
