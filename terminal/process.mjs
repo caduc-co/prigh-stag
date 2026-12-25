@@ -1,7 +1,29 @@
+import {openSync, fstatSync, readFileSync, closeSync, constants} from 'node:fs'
+import {createInterface} from 'node:readline'
+import {readdirSync, lstatSync} from 'node:fs'
+import {resolve} from 'node:path'
 import {isatty} from 'node:tty'
 import {isUtf8} from 'node:buffer'
 import {spawn, spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
+
+export function readImage(name) {
+  const path = resolve(process.env.PRIGH_WORKSPACE || '.', Buffer.from(name,'latin1').toString())
+  let fd
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.size > 3145728) return ''
+    const data = readFileSync(fd)
+    const header = data.toString('hex',0,8)
+    const mime = header === '89504e470d0a1a0a' ? 'png' : header.startsWith('ffd8ff') ? 'jpeg' : ''
+    return mime ? 'data:image/' + mime + ';base64,' + data.toString('base64') : ''
+  } catch {
+    return ''
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
 
 export function http(path, body) {
   const port = process.env.PORT || '7790'
@@ -26,6 +48,53 @@ export function review(command) {
 const agent = fileURLToPath(new URL('../dist/agent.mjs', import.meta.url))
 const interactive = process.argv.length === 2 && isatty(0) && isatty(2)
 const maxBuffer = 8 * 1024 * 1024
+
+export function lineEditor() {
+  return process.env.PRIGH_TUI === '1' && interactive && isatty(1)
+}
+
+let recall = []
+function completePath(prefix) {
+  const slash = prefix.lastIndexOf('/')
+  const dir = prefix.slice(1,slash + 1)
+  if (dir.startsWith('/') || dir.split('/').some(p => p === '..' || p === '.git')) return []
+  try {
+    let root = resolve(process.env.PRIGH_WORKSPACE || '.')
+    for (const part of dir.split('/')) {
+      root = resolve(root,part)
+      if (lstatSync(root).isSymbolicLink()) return []
+    }
+    return readdirSync(root,{withFileTypes:true})
+      .filter(e => (e.isFile() || e.isDirectory()) && e.name !== '.git' && !/[\s\x00-\x1f\x7f-\x9f]/.test(e.name))
+      .map(e => '@' + dir + e.name + (e.isDirectory() ? '/' : ''))
+      .filter(name => name.startsWith(prefix)).slice(0,100)
+  } catch { return [] }
+}
+
+export function askLine(commands, receive) {
+  const editor = createInterface({
+    input:process.stdin, output:process.stdout, history:recall, historySize:100,
+    removeHistoryDuplicates:true, prompt:'you › ',
+    completer(line) {
+      const prefix = line.match(/@[^\s]*$/)?.[0]
+      if (prefix) return [completePath(prefix),prefix]
+      return [commands.split(' ').filter(cmd => cmd.startsWith(line)),line]
+    }
+  })
+  let value
+  editor.on('history', lines => { recall = [...lines] })
+  editor.on('SIGINT', () => {
+    editor.clearLine()
+    editor.prompt()
+  })
+  editor.once('line', line => {
+    value = line
+    editor.close()
+  })
+  editor.once('close', () => setImmediate(() => receive(value !== undefined,
+    Buffer.from(value ?? '').toString('latin1'))))
+  editor.prompt()
+}
 
 export function streaming() {
   return interactive && isatty(1) && process.env.PRIGH_STREAM !== '0'

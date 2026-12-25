@@ -1,0 +1,39 @@
+module J = Serialization.Json
+module L = Core.List
+
+(* The standard codec still validates the tree, number lexemes and field names.
+   Replace large leaf strings for the lifetime of just one codec call. *)
+type strings = {pack : string -> string; unpack : string -> string;
+                stash : string -> string; restore : string -> string}
+external pool : unit -> strings = "stringPool" [@@js]
+
+let map_text f depth value =
+  match Int.gt depth 128 with
+  | true -> raise (Failure "nesting limit")
+  | false ->
+    let child v = map_text f (Int.add depth 1) v in
+    match value with
+    | J.Text s -> J.Text (f s)
+    | J.Array items -> J.Array (L.map child items)
+    | J.Object pairs ->
+      let map_pair pair = match pair with | (key, v) -> (key, child v) in
+      J.Object (L.map map_pair pairs)
+    | _ -> value
+
+let parse raw =
+  match Int.lt (String.length raw) 4096 with
+  | true -> J.parse raw
+  | false ->
+    let p = pool () in
+    match J.parse (p.pack raw) with
+    | Ok value -> Ok (map_text p.restore 0 value)
+    | Error e -> Error e
+
+let to_string value =
+  let p = pool () in
+  let compact s =
+    match Int.lt (String.length s) 4096 with
+    | true -> s
+    | false -> p.stash s
+  in
+  p.unpack (J.to_string (map_text compact 0 value))

@@ -70,7 +70,11 @@
         <span id="model-label">Server defaults</span><span id="mode-label"></span>
       </button>
       <span id="memory" role="status" hidden>Temporary · in memory only</span>
+      <button id="files" disabled data-action="files" aria-haspopup="dialog">Workspace files</button>
+      <button id="images" data-action="images" title="Paste or select up to 3 PNG or JPEG images, 3 MiB total">Add images</button>
+      <input hidden type="file" multiple accept="image/png,image/jpeg" id="upload" aria-label="Choose images">
     </div>
+    <div id="attachments" aria-live="polite"></div>
     <form id="composer">
       <textarea id="draft" aria-label="Message Prigh" placeholder="Message Prigh…" rows="1"></textarea>
       <button id="stop" type="button" data-action="stop" aria-label="Stop generation" hidden>Stop</button>
@@ -79,6 +83,24 @@
     <small>Enter to send <span>·</span> Shift + Enter for a new line <span>·</span> / to focus</small>
   </footer>
 </main>
+<dialog id="picker" aria-labelledby="picker-title">
+  <h2 id="picker-title">Workspace files</h2>
+  <p>Choose a text file up to 128 KiB. Selected lines will be added to your message.</p>
+  <button data-action="files">Root</button>
+  <button id="up" data-action="up">Up one folder</button>
+  <strong id="location" tabindex="-1"></strong>
+  <div id="file-status" role="status"></div>
+  <div id="entries"></div>
+  <form id="range" hidden>
+    <pre id="source" tabindex="0" aria-label="Numbered file contents"></pre>
+    <div class="actions">
+      <label>First line<input type="number" min="1" required id="first"></label>
+      <label>Last line<input type="number" min="1" required id="last"></label>
+      <button type="submit">Attach lines</button>
+    </div>
+  </form>
+  <button data-action="close-files">Cancel</button>
+</dialog>
 <dialog id="preferences" aria-labelledby="settings-title">
   <form id="settings-form">
     <h2 id="settings-title">Chat settings</h2>
@@ -113,8 +135,21 @@
 const el = id => document.getElementById(id)
 // Stag strings hold UTF-8 bytes.
 const encoder = new TextEncoder(), decoder = new TextDecoder()
-const bytes = s => Array.from(encoder.encode(s), n => String.fromCharCode(n)).join('')
-const str = s => decoder.decode(Uint8Array.from(s, c => c.charCodeAt(0)))
+// Large inline images already consist entirely of ASCII.
+function bytes(s) {
+  if (!/[^\x00-\x7f]/.test(s)) return s
+  const data = encoder.encode(s)
+  let result = ''
+  for (let i = 0; i < data.length; i += 32768)
+    result += String.fromCharCode(...data.subarray(i, i + 32768))
+  return result
+}
+function str(s) {
+  if (!/[^\x00-\x7f]/.test(s)) return s
+  const data = new Uint8Array(s.length)
+  for (let i = 0; i < s.length; i++) data[i] = s.charCodeAt(i)
+  return decoder.decode(data)
+}
 const draft = el('draft')
 function resize() {
   draft.style.height = 'auto'
@@ -122,6 +157,29 @@ function resize() {
 }
 let pollController
 globalThis.__stag_externals = {
+  picker: open => open ? el('picker').showModal() : el('picker').close(),
+  chooseImages: () => el('upload').click(),
+  base64Size(data, signature) {
+    try {
+      const raw = atob(data)
+      return raw.startsWith(atob(signature)) && btoa(raw) === data ? BigInt(raw.length) : 0n
+    } catch { return 0n }
+  },
+  bindImages(add) {
+    const files = list => {
+      for (const file of list) add(done => {
+        const reader = new FileReader()
+        reader.onloadend = () => done(reader.result || '')
+        reader.readAsDataURL(file)
+      }, bytes(file.type), BigInt(file.size))
+    }
+    el('upload').onchange = e => { files(e.target.files); e.target.value = '' }
+    draft.onpaste = e => {
+      if (!e.clipboardData.files.length) return
+      e.preventDefault()
+      files(e.clipboardData.files)
+    }
+  },
   cancelPoll() { pollController?.abort() },
   request(method, path, body, done) {
     const options = {method, signal: AbortSignal.timeout(method === 'GET' ? 15000 : 1800000)}
@@ -174,6 +232,7 @@ globalThis.__stag_externals = {
         setTimeout(() => button.textContent = 'Copy', 1800)
       } else action(button.dataset.action, bytes(button.dataset.value || ''))
     })
+    el('range').onsubmit = e => { e.preventDefault(); action('attach','') }
     el('settings-form').onsubmit = e => { e.preventDefault(); action('save','') }
     el('composer').onsubmit = e => { e.preventDefault(); action('send','') }
     el('search-form').onsubmit = e => { e.preventDefault(); action('search','') }
@@ -181,7 +240,7 @@ globalThis.__stag_externals = {
     el('filter').oninput = e => action('filter', bytes(e.target.value))
     draft.oninput = () => { resize(); action('input','') }
     document.addEventListener('keydown', e => {
-      if (el('preferences').open) return
+      if (document.querySelector('dialog[open]')) return
       if (e.target.matches('input[type=search]') && e.key !== 'Escape') return
       if (!e.isComposing && !e.altKey && key(e.key, e.ctrlKey || e.metaKey, e.shiftKey, e.target === draft))
         e.preventDefault()

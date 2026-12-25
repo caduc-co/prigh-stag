@@ -24,6 +24,11 @@ external focus : unit -> unit = "focusInput" [@@js]
 external cancel_poll : unit -> unit = "cancelPoll" [@@js]
 external bind : (string -> string -> unit) -> (string -> bool -> bool -> bool -> bool) -> (bool -> unit) -> unit = "bind" [@@js]
 
+external picker : bool -> unit = "picker" [@@js]
+external choose_images : unit -> unit = "chooseImages" [@@js]
+external bind_images : (((string -> unit) -> unit) -> string -> int -> unit) -> unit = "bindImages" [@@js]
+external base64_size : string -> string -> int = "base64Size" [@@js]
+
 let api = "/api/sessions"
 let path id = M.join [api; "/"; encode id]
 let selected = Ptr.make (session_param ())
@@ -77,10 +82,49 @@ let show_settings obj =
 
 let name obj = match get "title" obj with "" -> "New session" | s -> s
 let target = Ptr.make ""
-let message index button role content =
+let images = Ptr.make []
+let reading = Ptr.make 0
+let total = Ptr.make 0
+let limit = 3145728
+let image_size url =
+  let payload prefix signature =
+    match Int.gt (S.length url) (Int.add 4194304 (S.length prefix)) with
+    | true -> 0
+    | false -> base64_size (S.drop_prefix url (S.length prefix)) signature
+  in
+  match S.starts_with "data:image/png;base64," url, S.starts_with "data:image/jpeg;base64," url with
+  | true, _ -> payload "data:image/png;base64," "iVBORw0KGgo="
+  | _, true -> payload "data:image/jpeg;base64," "/9j/"
+  | _ -> 0
+
+(* Only canonical base64 in a fixed raster data URL can reach src. *)
+let thumbnails editable items =
+  let size = Ptr.make 0 in
+  let thumb i item =
+    match item with
+    | J.Text url ->
+      let bytes = image_size url in
+      size.* <- Int.add size.* bytes;
+      (match Int.gt bytes 0, Int.le size.* limit with
+       | true, true ->
+         let n = Int.to_string (Int.succ i) in
+         let img = M.join ["<img class=\"thumbnail\" alt=\"Attachment "; n; "\" src=\""; url; "\">"] in
+         (match editable with
+          | false -> img
+          | true -> M.join ["<button data-action=\"remove-image\" data-value=\""; Int.to_string i;
+              "\" aria-label=\"Remove image "; n; "\">"; img; " ×</button>"])
+       | _ -> "")
+    | _ -> ""
+  in
+  M.join (L.mapi thumb (L.take 3 items))
+
+let draw_images (_ : unit) = html "attachments" (thumbnails true images.*) false
+let clear_images (_ : unit) = images.* <- []; total.* <- 0; draw_images ()
+
+let message index button role content pictures =
   let cls = match role with "user" -> "user" | _ -> "assistant" in
   let body = match role with
-    | "user" -> M.escape content
+    | "user" -> S.append (M.escape content) (thumbnails false pictures)
     | _ -> M.join ["<strong class=\"author\">Prigh</strong>"; M.render content]
   in
   let attrs = match index with "" -> "" | _ -> M.join [" id=\"message-"; index; "\" tabindex=\"-1\""] in
@@ -103,7 +147,7 @@ let transcript obj =
     in
     let button = M.join ["<button class=\"pin\" id=\"pin-"; i; "\" data-action=\""; caption;
       "\" data-value=\""; i; "\" aria-pressed=\""; state; "\" aria-label=\"Pin message "; n; "\">"; caption; "</button>"] in
-    message i button (get "role" m) (get "content" m)
+    message i button (get "role" m) (get "content" m) (match field "images" m with J.Array xs -> xs | _ -> [])
   in
   let body = match field "messages" obj with J.Array xs -> M.join (L.mapi row xs) | _ -> "" in
   hide "pins" (match links.* with [] -> true | _ -> false);
@@ -126,7 +170,38 @@ let controls (_ : unit) =
   let blocked = match loading (), cached.* with true, _ -> true | _, J.Null -> true | _ -> locked in
   disable "settings" blocked;
   disable "save" blocked;
-  disable "send" (match S.strip (input ()) with "" -> true | _ -> (match loading () with true -> true | false -> locked))
+  disable "images" pending.*;
+  hide "attachments" pending.*;
+  disable "send" (match S.strip (input ()), reading.* with "", _ -> true | _, 0 -> (match loading () with true -> true | false -> locked) | _ -> true)
+
+let add_image read_image mime bytes =
+  match pending.*, L.mem S.equal mime ["image/png"; "image/jpeg"],
+        Int.lt (Int.add reading.* (L.length images.*)) 3, Int.le (Int.add total.* bytes) limit with
+  | true, _, _, _ -> error "Wait for the current request before attaching images."
+  | false, true, true, true ->
+    error "";
+    total.* <- Int.add total.* bytes;
+    reading.* <- Int.succ reading.*;
+    controls ();
+    read_image (fun url ->
+      reading.* <- Int.sub reading.* 1;
+      (match Int.gt bytes 0, Int.equal bytes (image_size url) with
+       | true, true -> images.* <- L.append images.* [J.Text url]; draw_images ()
+       | _ -> total.* <- Int.sub total.* bytes; error "Could not read image.");
+      controls ())
+  | _ -> error "Choose up to 3 PNG or JPEG images, 3 MiB total."
+
+let remove_image index =
+  images.* <- L.filter_map (fun pair ->
+    match pair with
+    | i, J.Text url ->
+      (match S.equal (Int.to_string i) index with
+       | true -> total.* <- Int.sub total.* (image_size url); None
+       | false -> Some (J.Text url))
+    | _ -> None) (L.mapi (fun i item -> (i, item)) images.*);
+  error "";
+  draw_images ();
+  reveal "images"
 
 let approval = Ptr.make ""
 let deciding = Ptr.make false
@@ -159,7 +234,7 @@ let decide allow =
   | _, true -> ()
   | id, false ->
     let stamp = revision.* in
-    let body = J.to_string (J.Object [("id", J.Text id); ("allow", J.Bool allow)]) in
+    let body = Wire.Json.to_string (J.Object [("id", J.Text id); ("allow", J.Bool allow)]) in
     lock_decision true;
     error "";
     request "POST" (S.append (path selected.*) "/approval") body (fun status _ ->
@@ -188,7 +263,7 @@ let guarded generation verb url body success failure =
       let connected = Int.gt status 0 in
       toggle "offline" (match connected with true -> false | false -> true);
       label "status" (match connected with true -> "Connected" | false -> "Reconnecting…");
-      match status, J.parse raw with
+      match status, Wire.Json.parse raw with
       | 0, _ -> failure "Could not reach Prigh. Check your connection."
       | 204, _ -> success raw J.Null
       | 200, Error _ ->
@@ -200,6 +275,97 @@ let guarded generation verb url body success failure =
       | _ -> failure "Invalid server response")
 
 let call verb url body success failure = guarded revision verb url body success failure
+
+(* Only the workspace endpoint distinguishes a chat-only server from
+   an individual session's read-only mode. Fail open on transient errors. *)
+let check_files (_ : unit) =
+  request "POST" "/api/files" "{\"path\":\".\"}" (fun status _ ->
+    disable "files" (Int.equal status 403);
+    (match status with 403 -> label "files" "Files disabled in chat-only mode" | _ -> ()))
+
+let file_generation = Ptr.make 0
+let location = Ptr.make "."
+let lines = Ptr.make []
+let file_status s = label "file-status" s
+let parent path =
+  match L.rev (S.split_on_char '/' path) with
+  | Cons *(_, Cons *(x, xs)) -> S.concat "/" (L.rev (L.append [x] xs))
+  | _ -> "."
+
+let browse path =
+  file_generation.* <- Int.succ file_generation.*;
+  let stamp = file_generation.* in
+  lines.* <- [];
+  hide "range" true;
+  label "entries" "";
+  file_status "Loading…";
+  let show obj =
+    location.* <- path;
+    label "location" path;
+    disable "up" (S.equal path ".");
+    reveal "location";
+    file_status "";
+    match field "entries" obj, field "content" obj with
+    | J.Array entries, _ ->
+      let button entry =
+        let name = get "name" entry in
+        match L.mem S.equal (S.lowercase name) [""; "."; ".."; ".git"], S.contains name '/', S.contains name '\\' with
+        | false, false, false ->
+          let child = match path with "." -> name | _ -> M.join [path; "/"; name] in
+          let kind = match field "directory" entry with J.Bool true -> "Folder · " | _ -> "" in
+          M.join ["<button data-action=\"browse\" data-value=\""; M.escape child; "\">"; kind; M.escape name; "</button>"]
+        | _ -> ""
+      in
+      (match M.join (L.map button entries) with
+       | "" -> file_status "Empty folder"
+       | buttons -> html "entries" buttons false)
+    | _, J.Text "" -> file_status "Empty file"
+    | _, J.Text content ->
+      (match Int.gt (S.length content) 131072 with
+       | true -> file_status "File exceeds 128 KiB"
+       | false ->
+         let xs = S.split_on_char '\n' content in
+         lines.* <- (match S.ends_with "\n" content with true -> L.take (Int.sub (L.length xs) 1) xs | false -> xs);
+         label "source" (S.concat "\n" (L.mapi (fun i line -> M.join [Int.to_string (Int.succ i); "  "; line]) lines.*));
+         set_value "first" "1";
+         set_value "last" (Int.to_string (L.length lines.*));
+         hide "range" false)
+    | _ -> file_status "Invalid file response"
+  in
+  request "POST" "/api/files" (Wire.Json.to_string (J.Object [("path", J.Text path)])) (fun status raw ->
+    match Int.equal stamp file_generation.* with
+    | false -> ()
+    | true ->
+      match status, Wire.Json.parse raw with
+      | 200, Ok obj -> show obj
+      | 403, _ ->
+        (match path with "." -> disable "files" true | _ -> ());
+        file_status "Workspace access denied"
+      | _, Ok obj -> file_status (get "error" obj)
+      | _ -> file_status "Could not read workspace")
+
+let attach (_ : unit) =
+  let invalid (_ : unit) = file_status "Choose a valid line range within the file." in
+  match Int.of_string (read_value "first"), Int.of_string (read_value "last") with
+  | Some first, Some last_line ->
+    (match Int.ge first 1, Int.le first last_line, Int.le last_line (L.length lines.*) with
+     | true, true, true ->
+       let part = L.drop (Int.sub first 1) (L.take last_line lines.*) in
+       let body = S.concat "\n" part in
+       let run = Ptr.make 0 in
+       let width = Ptr.make 3 in
+       S.iter (fun c -> match c with
+         | '`' -> run.* <- Int.succ run.*; width.* <- Int.max width.* (Int.succ run.*)
+         | _ -> run.* <- 0) body;
+       let fence = S.make width.* '`' in
+       let before = match input () with "" -> "" | s -> S.append s "\n\n" in
+       fill (M.join [before; location.*; ":"; Int.to_string first; "-"; Int.to_string last_line;
+                     "\n"; fence; "\n"; body; "\n"; fence; "\n"]);
+       picker false;
+       controls ();
+       focus ()
+     | _ -> invalid ())
+  | _ -> invalid ()
 
 let searches = Ptr.make 0
 let hits = Ptr.make []
@@ -219,7 +385,7 @@ let search (_ : unit) =
               M.escape (name obj); "<span>"; M.escape (get "snippet" obj); "</span></button>"]
     in
     label "search-status" "Searching…";
-    guarded searches "POST" "/api/search" (J.to_string (J.Object [("query", J.Text term)]))
+    guarded searches "POST" "/api/search" (Wire.Json.to_string (J.Object [("query", J.Text term)]))
       (fun _ data -> match data with
         | J.Array [] -> label "search-status" "No matching sessions"
         | J.Array xs ->
@@ -253,7 +419,7 @@ let sessions xs =
 
 let partial obj = match field "busy" obj with J.Bool true -> get "partial" obj | _ -> ""
 let render base text fresh =
-  html "messages" (match text with "" -> base | _ -> M.join [base; message "" "" "assistant" text]) fresh
+  html "messages" (match text with "" -> base | _ -> M.join [base; message "" "" "assistant" text []]) fresh
 
 let display raw obj =
   match S.equal raw last.* with
@@ -351,29 +517,40 @@ let create temporary next failure =
     | "" -> failure "Missing session ID"
     | id -> reset id; next id) failure
 
+let submitted = Ptr.make ""
+let restore_draft (_ : unit) =
+  (match submitted.*, input () with
+   | "", _ -> ()
+   | draft, "" -> fill draft
+   | draft, next -> fill (M.join [draft; "\n"; next]));
+  submitted.* <- ""
+
 let send (_ : unit) =
-  match pending.*, busy.*, loading (), S.strip (input ()) with
-  | false, false, false, "" -> ()
-  | false, false, false, content ->
+  let draft = input () in
+  match pending.*, busy.*, loading (), reading.*, S.strip draft with
+  | false, false, false, 0, "" -> ()
+  | false, false, false, 0, content ->
     start ();
+    submitted.* <- draft;
     fill "";
     let restore reason =
       invalidate ();
       busy.* <- false;
-      fill (match input () with "" -> content | draft -> M.join [content; "\n"; draft]);
+      restore_draft ();
       html "messages" history.* false;
       hide "welcome" (match history.* with "" -> false | _ -> true);
       failed reason
     in
     let post id =
-      let body = J.to_string (J.Object [("content", J.Text content)]) in
+      let extra = match images.* with [] -> [] | xs -> [("images", J.Array xs)] in
+      let body = Wire.Json.to_string (J.Object (L.append [("content", J.Text content)] extra)) in
       busy.* <- true;
       controls ();
       hide "welcome" true;
-      sending.* <- M.join [history.*; message "" "" "user" content];
+      sending.* <- M.join [history.*; message "" "" "user" content images.*];
       html "messages" sending.* true;
       call "POST" (S.append (path id) "/messages") body
-        (fun raw obj -> invalidate (); last.* <- ""; display raw obj; finish ())
+        (fun raw obj -> submitted.* <- ""; clear_images (); invalidate (); last.* <- ""; display raw obj; finish ())
         restore
     in
     (match selected.* with "" -> create false post restore | id -> post id)
@@ -381,6 +558,7 @@ let send (_ : unit) =
 
 let update kind body =
   let url = M.join [path selected.*; "/"; kind] in
+  (match kind with "stop" -> restore_draft () | _ -> ());
   (* Invalidate the original send before stop can trigger its 409 callback. *)
   start ();
   busy.* <- false;
@@ -393,7 +571,7 @@ let update kind body =
     focus ()) failed
 
 let save_settings (_ : unit) =
-  let body = J.to_string (J.Object [
+  let body = Wire.Json.to_string (J.Object [
     ("provider", J.Text (provider (read_value "provider")));
     ("model", J.Text (S.strip (read_value "model")));
     ("mode", J.Text (mode (read_value "mode")))]) in
@@ -407,13 +585,20 @@ let pin index pinned =
   | true -> ()
   | false ->
     start ();
-    let body = J.to_string (J.Object [("index", J.Number index); ("pinned", J.Bool pinned)]) in
+    let body = Wire.Json.to_string (J.Object [("index", J.Number index); ("pinned", J.Bool pinned)]) in
     call "POST" (S.append (path selected.*) "/pin") body
       (fun raw obj -> display raw obj; finish (); reveal (S.append "pin-" index)) failed
 
 let menu state = drawer.* <- state; toggle "drawer" state
 let action kind value =
   match kind, pending.* with
+  | "files", _ -> picker true; browse "."
+  | "browse", _ -> browse value
+  | "up", _ -> browse (parent location.*)
+  | "attach", _ -> attach ()
+  | "close-files", _ -> picker false
+  | "images", false -> choose_images ()
+  | "remove-image", false -> remove_image value
   | "menu", _ -> menu (match drawer.* with true -> false | false -> true)
   | "close", _ -> menu false
   | "input", _ -> controls ()
@@ -443,7 +628,7 @@ let action kind value =
   | "rename", false ->
     (match busy.*, S.strip (ask_title title.*) with
      | _, "" -> ()
-     | false, t -> update "rename" (J.to_string (J.Object [("title", J.Text t)]))
+     | false, t -> update "rename" (Wire.Json.to_string (J.Object [("title", J.Text t)]))
      | _ -> ())
   | "fork", false -> (match busy.* with false -> update "fork" "{}" | true -> ())
   | "send", _ -> send ()
@@ -473,4 +658,4 @@ let key k modifier shift typing =
   | _ -> false
 
 let tick regular = match regular, busy.* with false, false -> () | _ -> poll ()
-let main = bind action key tick; controls (); poll ()
+let main = bind_images add_image; bind action key tick; controls (); poll (); check_files ()

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 
-test('ACP stdio and agent subprocess contract', { timeout: 15000 }, async t => {
+test('ACP stdio and agent subprocess contract', { timeout: 120000 }, async t => {
   const cwd = mkdtempSync(join(tmpdir(), 'acp-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   symlinkSync(new URL('../dist/acp.mjs', import.meta.url), join(cwd, 'acp.mjs'))
@@ -20,6 +20,11 @@ test('ACP stdio and agent subprocess contract', { timeout: 15000 }, async t => {
     assert.equal(input.split('\\n').length, 2)
     const history = JSON.parse(input)
     switch (history.at(-1).content) {
+      case 'limit':
+        assert.equal(history.at(-1).images.reduce((n, url) =>
+          n + Buffer.from(url.split(',')[1], 'base64').length, 0), 3 * 1024 * 1024)
+        process.stdout.write('ok')
+        break
       case 'wait': setTimeout(() => process.exit(1), 5000); break
       case 'fail': process.exit(7)
       default: process.stdout.write(JSON.stringify(history))
@@ -49,6 +54,9 @@ test('ACP stdio and agent subprocess contract', { timeout: 15000 }, async t => {
   const init = (await read(0)).result
   assert.equal(init.protocolVersion, 1)
   assert.equal(init.agentCapabilities.loadSession, true)
+  assert.deepEqual(init.agentCapabilities.promptCapabilities, {
+    image: true, embeddedContext: true, audio: false
+  })
   assert.deepEqual(init.agentCapabilities.sessionCapabilities.list, {})
   send(1, 'session/new', { cwd, mcpServers: [] })
   const { sessionId } = (await read(1)).result
@@ -79,6 +87,25 @@ test('ACP stdio and agent subprocess contract', { timeout: 15000 }, async t => {
   prompt(6, 'next')
   const history = [first, answer, { role: 'user', content: 'next' }]
   history.push(await turn(6, history))
+  const png = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' }
+  const jpeg = { type: 'image', mimeType: 'image/jpeg', data: '/9j/2Q==' }
+  const resource = fields => ({ type: 'resource', resource: { uri: 'file:///example', ...fields } })
+  const blocks = (id, ...prompt) => send(id, 'session/prompt', { sessionId, prompt })
+  for (const bad of [
+    [{ ...png, data: png.data + '?' }], [{ ...png, data: jpeg.data }], [{ ...png, data: '' }], [{ ...png, mimeType: 'image/gif' }],
+    [resource({ blob: 'AQ==' })], [png, jpeg, png, jpeg], [{ type: 'audio' }]
+  ]) {
+    blocks('bad', { type: 'text', text: 'keep' }, ...bad)
+    assert.equal((await read('bad')).error.code, -32602)
+  }
+  blocks('mixed', { type: 'text', text: 'look' }, png, resource({ text: '🌏' }),
+    resource({ mimeType: jpeg.mimeType, blob: jpeg.data }))
+  const url = image => 'data:' + image.mimeType + ';base64,' + image.data
+  history.push({ role: 'user', content: 'look\n🌏', images: [url(png), url(jpeg)] })
+  history.push(await turn('mixed', history))
+  blocks('image', jpeg)
+  history.push({ role: 'user', content: '', images: [url(jpeg)] })
+  history.push(await turn('image', history))
   send(7, 'session/prompt', { sessionId: 'missing', prompt: [] })
   assert.equal((await read(7)).error.code, -32602)
   send(8, 'unknown')
@@ -99,13 +126,17 @@ test('ACP stdio and agent subprocess contract', { timeout: 15000 }, async t => {
   assert.equal(listed[0].cwd, cwd)
   assert.ok(Date.parse(listed[0].updatedAt))
   send(12, 'session/load', { cwd, sessionId })
-  for (const { role, content } of history) {
-    const event = await read()
-    assert.equal(event.method, 'session/update')
-    assert.deepEqual(event.params, { sessionId, update: {
-      sessionUpdate: role === 'user' ? 'user_message_chunk' : 'agent_message_chunk',
-      content: { type: 'text', text: content }
-    } })
+  for (const { role, content, images = [] } of history) {
+    const chunks = content ? [{ type: 'text', text: content }] : []
+    for (const src of images) chunks.push(src === url(png) ? png : jpeg)
+    for (const chunk of chunks) {
+      const event = await read()
+      assert.equal(event.method, 'session/update')
+      assert.deepEqual(event.params, { sessionId, update: {
+        sessionUpdate: role === 'user' ? 'user_message_chunk' : 'agent_message_chunk',
+        content: chunk
+      } })
+    }
   }
   assert.deepEqual((await read(12)).result, {})
   prompt(13, 'wait')
@@ -117,7 +148,18 @@ test('ACP stdio and agent subprocess contract', { timeout: 15000 }, async t => {
   assert.equal((await read(13)).result.stopReason, 'cancelled')
   assert.deepEqual((await read(15)).result, {})
   prompt(16, 'continued')
-  await turn(16, [...history, { role: 'user', content: 'continued' }])
+  history.push({ role: 'user', content: 'continued' })
+  history.push(await turn(16, history))
+  const big = extra => {
+    const bytes = Buffer.alloc(3 * 1024 * 1024 - 12 + extra)
+    Buffer.from(png.data, 'base64').copy(bytes)
+    return { ...png, data: bytes.toString('base64') }
+  }
+  blocks('over', big(1), png, jpeg)
+  assert.equal((await read('over')).error.code, -32602)
+  blocks('limit', { type: 'text', text: 'limit' }, big(0), png, jpeg)
+  assert.equal((await read()).params.update.content.text, 'ok')
+  assert.equal((await read('limit')).result.stopReason, 'end_turn')
   child.stdin.end()
   assert.deepEqual(await once(child, 'close'), [0, null])
 

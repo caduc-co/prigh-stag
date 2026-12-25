@@ -6,7 +6,7 @@ let field obj key = Stream.field obj key
 let get obj key = Stream.get obj key
 
 let parse raw =
-  match J.parse raw with
+  match Wire.Json.parse raw with
   | Ok obj -> obj
   | Error _ -> Stream.fail "Invalid Responses JSON"
 
@@ -65,7 +65,7 @@ let payload body =
     in
     let fields = [("model", field obj "model"); ("stream", J.Bool false);
       ("input", J.Array (L.concat_map input turns))] in
-    J.to_string (J.Object (L.append fields (L.append instructions tools)))
+    Wire.Json.to_string (J.Object (L.append fields (L.append instructions tools)))
 
 let output_call item =
   let fn = J.Object [("name", required item "name"); ("arguments", required item "arguments")] in
@@ -98,7 +98,7 @@ let response raw =
   let content = match text with "" -> J.Null | _ -> J.Text text in
   let msg = J.Object [("role", J.Text "assistant"); ("content", content);
     ("tool_calls", J.Array (L.map output_call calls))] in
-  J.to_string (J.Object [("choices", J.Array [J.Object [("message", msg)]])])
+  Wire.Json.to_string (J.Object [("choices", J.Array [J.Object [("message", msg)]])])
 
 let post url headers body receive =
   Stream.request url headers (payload body) false (fun _ -> false) (fun _ -> ())

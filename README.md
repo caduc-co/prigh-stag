@@ -18,7 +18,7 @@ The first build bootstraps the full compiler. For a quicker start, `make SEED=1`
 
 Open http://127.0.0.1:7790/ for web chat. Set PORT to change the port. Web sessions are stored in plaintext under `~/.prigh-stag/sessions` (override the parent directory with PRIGH_HOME). Only run on a trusted, single-user machine. Local processes can access the service. Keep it on loopback.
 
-Run `./prigh` for an interactive terminal conversation or pass a prompt for one turn. Standalone terminal history is in memory. With the server running, use `./prigh --sessions` to list chats, `./prigh --session new` to start one, or `./prigh --session ID` to continue it. These commands require curl and use the server’s workspace and provider settings. Use `/quit` in either terminal mode. The standalone prompt also supports `/new`, `/status`, `/diff` and `/log`. The Git views also work as standalone commands, e.g. `./prigh -cwd /path/to/project diff`. Configure an ACP editor to launch the absolute path to `prigh` with argument `acp`.
+Run `./prigh` for an interactive terminal conversation or pass a prompt for one turn. Use `./prigh --tui` for line editing, command history and Tab completion of slash commands and workspace `@paths`. Standalone terminal history is in memory. With the server running, use `./prigh --sessions` to list chats, `./prigh --session new` to start one, or `./prigh --session ID` to continue it. These commands require curl and use the server’s workspace and provider settings. Use `/quit` in either terminal mode. The standalone prompt also supports `/new`, `/status`, `/diff` and `/log`. The Git views also work as standalone commands, e.g. `./prigh -cwd /path/to/project diff`. Configure an ACP editor to launch the absolute path to `prigh` with argument `acp`.
 
 ## Working with sessions
 
@@ -55,6 +55,12 @@ Custom profiles accept `chat` or `responses`, with HTTPS or loopback HTTP. Choos
 Web and interactive terminal sessions display partial text as it arrives for OpenAI Chat and Anthropic streams. Use PRIGH_STREAM=0 to request complete replies. Responses uses a non-streaming request. The browser polls the loopback service during generation. Only finished replies enter saved history.
 
 Run `./prigh desktop` with Chromium on PATH or set PRIGH_BROWSER to a Chromium executable. It starts a loopback service on a free port and opens an app window with a temporary browser profile. Regular conversations persist in the same location as web sessions. A temporary chat stays in server memory until the service exits and skips memory notes.
+
+## Files and images
+
+Use the browser’s file picker to include selected lines of a workspace text file. Web servers in chat-only mode disable workspace browsing. Check the text before sending it to a provider.
+
+For a terminal prompt, run `./prigh --image screenshot.png "Explain this error"`. Relative paths are resolved from the workspace. Each message can include up to three PNG or JPEG images with a combined size of 3 MiB. Browser sessions and ACP history can retain copies, and JSON exports contain the full attachment data. OpenAI Chat, Responses and Anthropic receive native image blocks. DeepSeek receives a text notice that images were omitted.
 
 ## Skills, notes and context
 

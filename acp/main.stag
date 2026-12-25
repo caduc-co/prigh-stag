@@ -1,6 +1,9 @@
 module J = Serialization.Json
 module Map = Core.Map
 module L = Core.List
+module S = Core.String
+
+external base64_size : string -> string -> int = "base64Size" [@@js]
 
 external uuid : unit -> string = "uuid" [@@js]
 external timestamp : unit -> string = "timestamp" [@@js]
@@ -32,7 +35,7 @@ let field key value =
 let cons x xs = Cons (Box.make (x, xs))
 
 let emit fields =
-  send (J.to_string (J.Object (cons ("jsonrpc", J.Text "2.0") fields)))
+  send (Wire.Json.to_string (J.Object (cons ("jsonrpc", J.Text "2.0") fields)))
 
 let reply id result = emit [("id", id); ("result", J.Object result)]
 let error id code message =
@@ -41,11 +44,13 @@ let error id code message =
 let stop id reason = reply id [("stopReason", J.Text reason)]
 let message role content = J.Object [("role", J.Text role); ("content", J.Text content)]
 
-let update key kind text =
-  let content = J.Object [("type", J.Text "text"); ("text", J.Text text)] in
+let chunk_update key kind content =
   let chunk = J.Object [("sessionUpdate", J.Text kind); ("content", content)] in
   emit [("method", J.Text "session/update");
         ("params", J.Object [("sessionId", J.Text key); ("update", chunk)])]
+
+let update key kind text =
+  chunk_update key kind (J.Object [("type", J.Text "text"); ("text", J.Text text)])
 
 type session = {cwd : string; history : list[J.t]; active : option[J.t]}
 let sessions = Ptr.make Map.empty
@@ -54,7 +59,7 @@ let save key (s : session) = sessions.* <- Map.add String.compare sessions.* key
 let persist key s =
   let record = J.Object [("cwd", J.Text s.cwd); ("updatedAt", J.Text (timestamp ()));
                          ("history", J.Array (L.rev s.history))] in
-  write_record s.cwd key (J.to_string record)
+  write_record s.cwd key (Wire.Json.to_string record)
 
 let create id cwd =
   let key = uuid () in
@@ -65,17 +70,55 @@ let create id cwd =
     save key s;
     reply id [("sessionId", J.Text key)]
 
+let prefix mime = String.concat "" ["data:"; mime; ";base64,"]
+
+let image_size mime data =
+  match Int.lt (S.length data) 4194305 with
+  | true ->
+    let magic = match mime with | "image/png" -> "89504e470d0a1a0a" | _ -> "ffd8ff" in
+    base64_size data magic
+  | false -> -1
+
+let decode_images values =
+  let loop rest count remaining acc =
+    match rest with
+    | [] -> Some (L.rev acc)
+    | Cons * (J.Text url, tail) ->
+      let unpack mime =
+        match S.starts_with (prefix mime) url with
+        | false -> None
+        | true ->
+          let data = S.drop_prefix url (S.length (prefix mime)) in
+          let size = image_size mime data in
+          match Int.lt 0 size, Int.lt remaining size with
+          | true, false ->
+            let block = J.Object [("type", J.Text "image"); ("mimeType", J.Text mime); ("data", J.Text data)] in
+            loop tail (Int.sub count 1) (Int.sub remaining size) (cons block acc)
+          | _ -> None
+      in
+      (match count, S.starts_with (prefix "image/png") url with
+       | 0, _ -> None
+       | _, true -> unpack "image/png"
+       | _, false -> unpack "image/jpeg")
+    | _ -> None
+  in
+  loop values 3 3145728 []
+
 let decode msg =
-  match field "role" msg, field "content" msg with
-  | Some (J.Text "user"), Some (J.Text text) -> Some ("user_message_chunk", text)
-  | Some (J.Text "assistant"), Some (J.Text text) -> Some ("agent_message_chunk", text)
+  match field "role" msg, field "content" msg, field "images" msg with
+  | Some (J.Text "user"), Some (J.Text text), None -> Some ("user_message_chunk", text, [])
+  | Some (J.Text "user"), Some (J.Text text), Some (J.Array values) ->
+    (match decode_images values with
+     | None -> None
+     | Some images -> Some ("user_message_chunk", text, images))
+  | Some (J.Text "assistant"), Some (J.Text text), None -> Some ("agent_message_chunk", text, [])
   | _ -> None
 
 let read_session cwd key =
   match read_record cwd key with
   | Error _ -> None
   | Ok raw ->
-    match J.parse raw with
+    match Wire.Json.parse raw with
     | Error _ -> None
     | Ok record ->
       match field "cwd" record, field "updatedAt" record, field "history" record with
@@ -95,7 +138,8 @@ let list_sessions id cwd =
          let title =
            match L.find_map decode history with
            | None -> "New session"
-           | Some (_, text) -> L.hd_exn (Core.String.split_on_char '\n' text)
+           | Some (_, "", Cons _) -> "Image"
+           | Some (_, text, _) -> L.hd_exn (Core.String.split_on_char '\n' text)
          in
          Some (time, J.Object [("sessionId", J.Text key); ("cwd", J.Text cwd);
                                ("title", J.Text title); ("updatedAt", J.Text time)]))
@@ -104,7 +148,7 @@ let list_sessions id cwd =
   match keys cwd with
   | Error reason -> error id "-32603" reason
   | Ok raw ->
-    match J.parse raw with
+    match Wire.Json.parse raw with
     | Ok (J.Array entries) ->
       let newest x y = match x, y with | (a, _), (b, _) -> String.compare b a in
       let sorted = L.sort newest (L.filter_map summary entries) in
@@ -116,7 +160,14 @@ let load id cwd key =
     match read_session cwd key with
     | None -> error id "-32602" "Invalid session"
     | Some (_, history) ->
-      let replay pair = match pair with | (kind, text) -> update key kind text in
+      let replay entry =
+        match entry with
+        | (kind, text, images) ->
+          (match text, images with
+           | "", Cons _ -> ()
+           | _ -> update key kind text);
+          L.iter (chunk_update key kind) images
+      in
       save key {cwd = cwd; history = L.rev history; active = None};
       L.iter replay (L.filter_map decode history);
       reply id []
@@ -140,13 +191,13 @@ let decide key allow =
   | None -> ()
   | Some (_, tool) ->
     approvals.* <- Map.remove String.compare approvals.* key;
-    answer key (J.to_string (J.Object [("id", J.Text tool); ("allow", J.Bool allow)]));
+    answer key (Wire.Json.to_string (J.Object [("id", J.Text tool); ("allow", J.Bool allow)]));
     let status = match allow with | true -> "completed" | false -> "failed" in
     tool_update key [("sessionUpdate", J.Text "tool_call_update"); ("toolCallId", J.Text tool);
                      ("status", J.Text status)]
 
 let propose key line =
-  match J.parse line with
+  match Wire.Json.parse line with
   | Error _ -> false
   | Ok proposal ->
     match field "id" proposal, field "preview" proposal with
@@ -189,36 +240,74 @@ let permission_response id msg =
       | true -> decide key selected
       | false -> ()) approvals.*
 
-let prompt id key s blocks =
-  let text block =
-    match field "type" block, field "text" block with
-    | Some (J.Text "text"), Some (J.Text x) -> Some x
-    | _ -> None
+let parse_prompt blocks =
+  let loop rest parts images =
+    match rest with
+    | [] ->
+      let text = String.concat "\n" (L.rev parts) in
+      (match parts, images with
+       | [], [] -> None
+       | _, [] -> Some (message "user" text)
+       | _ ->
+         let urls = L.rev images in
+         match decode_images urls with
+         | None -> None
+         | Some _ -> Some (J.Object [("role", J.Text "user"); ("content", J.Text text); ("images", J.Array urls)]))
+    | Cons * (block, tail) ->
+      let add_image obj name =
+        match field "mimeType" obj, field name obj with
+        | Some (J.Text mime), Some (J.Text data) ->
+          (match mime, Int.lt (L.length images) 3 with
+           | "image/png", true | "image/jpeg", true ->
+             loop tail parts (cons (J.Text (S.append (prefix mime) data)) images)
+           | _ -> None)
+        | _ -> None
+      in
+      match field "type" block with
+      | Some (J.Text "text") ->
+        (match field "text" block with
+         | Some (J.Text text) -> loop tail (cons text parts) images
+         | _ -> None)
+      | Some (J.Text "image") -> add_image block "data"
+      | Some (J.Text "resource") ->
+        (match field "resource" block with
+         | Some resource ->
+           (match field "text" resource, field "blob" resource with
+            | Some (J.Text text), None -> loop tail (cons text parts) images
+            | None, _ -> add_image resource "blob"
+            | _ -> None)
+         | None -> None)
+      | _ -> None
   in
-  match s.active, Core.List.filter_map text blocks with
-  | Some _, _ -> error id "-32000" "Session busy"
-  | None, [] -> error id "-32602" "Expected a text prompt"
-  | None, parts ->
-    let history = cons (message "user" (String.concat "\n" parts)) s.history in
-    save key {cwd = s.cwd; history = s.history; active = Some id};
-    run key s.cwd (J.to_string (J.Array (Core.List.rev history)))
-      (fun line -> propose key line) (fun _ -> decide key false)
-      (fun result ->
-         decide key false;
-         match result with
-         | Error reason ->
-           save key s;
-           error id "-32603" reason
-         | Ok answer ->
-           let next = {cwd = s.cwd; history = cons (message "assistant" answer) history; active = None} in
-           match persist key next with
+  loop blocks [] []
+
+let prompt id key s blocks =
+  match s.active with
+  | Some _ -> error id "-32000" "Session busy"
+  | None ->
+    match parse_prompt blocks with
+    | None -> error id "-32602" "Expected text, embedded resources or up to 3 base64 PNG/JPEG images (3 MiB total)"
+    | Some user ->
+      let history = cons user s.history in
+      save key {cwd = s.cwd; history = s.history; active = Some id};
+      run key s.cwd (Wire.Json.to_string (J.Array (Core.List.rev history)))
+        (fun line -> propose key line) (fun _ -> decide key false)
+        (fun result ->
+           decide key false;
+           match result with
            | Error reason ->
              save key s;
              error id "-32603" reason
-           | Ok _ ->
-             save key next;
-             update key "agent_message_chunk" answer;
-             stop id "end_turn")
+           | Ok answer ->
+             let next = {cwd = s.cwd; history = cons (message "assistant" answer) history; active = None} in
+             match persist key next with
+             | Error reason ->
+               save key s;
+               error id "-32603" reason
+             | Ok _ ->
+               save key next;
+               update key "agent_message_chunk" answer;
+               stop id "end_turn")
 
 let with_session params action missing =
   match field "sessionId" params with
@@ -244,6 +333,8 @@ let request id method_name params =
     reply id [("protocolVersion", J.Number "1");
               ("agentInfo", J.Object [("name", J.Text "prigh"); ("version", J.Text "0.1.0")]);
               ("agentCapabilities", J.Object [("loadSession", J.Bool true);
+                ("promptCapabilities", J.Object [("image", J.Bool true); ("audio", J.Bool false);
+                  ("embeddedContext", J.Bool true)]);
                 ("sessionCapabilities", J.Object [("list", J.Object [])])]);
               ("authMethods", J.Array [])]
   | "authenticate" | "ping" -> reply id []
@@ -275,7 +366,7 @@ let request id method_name params =
   | _ -> error id "-32601" "Method not found"
 
 let receive line =
-  match J.parse line with
+  match Wire.Json.parse line with
   | Error _ -> error J.Null "-32700" "Parse error"
   | Ok msg ->
     match field "jsonrpc" msg, field "id" msg, field "method" msg, field "params" msg with

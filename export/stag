@@ -1,1 +1,1 @@
-(executable (name export) (libraries serialization) (js_externals host.mjs))
+(executable (name export) (libraries serialization wire) (js_externals host.mjs))

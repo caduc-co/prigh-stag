@@ -18,6 +18,13 @@ const attempt = fn => {
   catch (e) { return { $tag: 'Error', _0: bytes(e.code || 'Storage error') } }
 }
 
+// Node's decoder tolerates invalid characters and padding. Require a round trip.
+export function base64Size(data, magic) {
+  const raw = Buffer.from(data, 'base64')
+  if (raw.subarray(0, magic.length / 2).toString('hex') !== magic) return -1n
+  return raw.toString('base64') === data ? BigInt(raw.length) : -1n
+}
+
 export const uuid = () => randomUUID()
 export const timestamp = () => new Date().toISOString()
 export const workspacePath = cwd => attempt(() => {

@@ -1,1 +1,1 @@
-(executable (name terminal) (libraries serialization) (js_externals process.mjs jobs.mjs))
+(executable (name terminal) (libraries serialization wire) (js_externals process.mjs jobs.mjs))

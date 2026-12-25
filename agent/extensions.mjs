@@ -8,6 +8,18 @@ const result = (ok, message) => ({
   $tag: ok ? 'Ok' : 'Error', _0: Buffer.from(message).toString('latin1')
 })
 
+export function decodedImageSize(uri) {
+  const png = uri.startsWith('data:image/png;base64,')
+  if (!png && !uri.startsWith('data:image/jpeg;base64,')) return -1n
+  const data = uri.slice(uri.indexOf(',') + 1)
+  if (data.length > 4194304) return -1n
+  const buffer = Buffer.from(data,'base64')
+  const magic = png ? '89504e470d0a1a0a' : 'ffd8ff'
+  if (buffer.toString('hex',0,magic.length / 2) !== magic ||
+      buffer.toString('base64') !== data) return -1n
+  return BigInt(buffer.length)
+}
+
 export function providerProfiles(file) {
   if (!isAbsolute(text(file))) return ''
   try { return readFileSync(text(file), 'latin1') } catch { return '' }

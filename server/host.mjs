@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer'
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -58,11 +58,66 @@ function readLines(pipe, limit, receive) {
   })
 }
 
+const workspace = resolve(process.env.PRIGH_WORKSPACE || process.cwd())
+export const chatOnly = () => process.env.PRIGH_MODE === 'chat'
+
+export function base64Size(data, magic) {
+  const decoded = Buffer.from(data, 'base64')
+  if (!decoded.subarray(0, magic.length / 2).equals(Buffer.from(magic, 'hex'))) return 0n
+  return decoded.toString('base64') === data ? BigInt(decoded.length) : 0n
+}
+
+export function readWorkspace(path, limit, sink) {
+  const raw = bytes(path)
+  if (!isUtf8(raw) || !constants.O_NOFOLLOW) return false
+  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  let fd
+  try {
+    fd = openSync(workspace, flags | constants.O_DIRECTORY)
+    // Pin each parent on Linux so renaming it cannot redirect the next open.
+    let current = workspace
+    const location = () => process.platform === 'linux' ? '/proc/self/fd/' + fd : current
+    if (path !== '.') {
+      for (const name of raw.toString().split('/')) {
+        current = join(location(), name)
+        const parent = fd
+        fd = openSync(current, flags)
+        closeSync(parent)
+      }
+    }
+    const stat = fstatSync(fd)
+    if (stat.isDirectory()) {
+      for (const entry of readdirSync(location(), {withFileTypes:true, encoding:'buffer'})) {
+        if ((entry.isDirectory() || entry.isFile()) && isUtf8(entry.name))
+          sink.entry(entry.name.toString('latin1'), entry.isDirectory())
+      }
+      sink.directory()
+    } else {
+      if (!stat.isFile() || stat.nlink > 1 || stat.size > Number(limit)) return false
+      const buffer = Buffer.allocUnsafe(Number(limit) + 1)
+      let size = 0
+      while (size < buffer.length) {
+        const count = readSync(fd, buffer, size, buffer.length - size, null)
+        if (!count) break
+        size += count
+      }
+      const data = buffer.subarray(0, size)
+      if (size === buffer.length || data.includes(0) || !isUtf8(data)) return false
+      sink.file(data.toString('latin1'))
+    }
+    return true
+  } catch {
+    return false
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
 const active = new Set()
 const groups = process.platform !== 'win32'
 
 export function runAgent(provider, model, mode, temporary, input, limit, receive, approval, done) {
-  const cwd = resolve(process.env.PRIGH_WORKSPACE || process.cwd())
+  const cwd = workspace
   const stream = process.env.PRIGH_STREAM !== '0'
   const env = { ...process.env, PRIGH_WORKSPACE: cwd, PRIGH_STREAM: stream ? '1' : '0' }
   delete env.PRIGH_INTERACTIVE
@@ -160,9 +215,12 @@ export function serve(handle) {
     try {
       const chunks = []
       let size = 0
+      const path = req.url.split('?')[0]
+      const limit = req.method === 'POST' && /^\/api\/sessions\/[^/]+\/messages$/.test(path)
+        ? 5 * 1024 * 1024 : 1024 * 1024
       for await (const chunk of req) {
         size += chunk.length
-        if (size > 1024 * 1024) {
+        if (size > limit) {
           reply(413, 'application/json', '{"error":"Request too large"}')
           return
         }
@@ -170,7 +228,7 @@ export function serve(handle) {
       }
       const headers = req.headersDistinct
       handle({
-        verb: req.method, path: req.url.split('?')[0],
+        verb: req.method, path,
         port: String(req.socket.localPort), host: headers.host?.join(',') ?? '',
         origin: headers.origin ? headers.origin.join(',') || 'invalid' : '',
         token: req.headers['x-prigh'] ?? '',

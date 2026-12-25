@@ -18,6 +18,30 @@ export function visible(selector, hasText) {
 export function hidden(selector, hasText) {
   steps.push(page => page.locator(selector, { hasText: decode(hasText) }).waitFor({ state: 'hidden' }))
 }
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+export function oversizedImage() {
+  steps.push(page => page.locator('#upload').setInputFiles({
+    name: 'large.png', mimeType: 'image/png', buffer: Buffer.alloc(3 * 1024 * 1024)
+  }))
+}
+export function uploadImage() {
+  steps.push(page => page.locator('#upload').setInputFiles({
+    name: 'pixel.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64')
+  }))
+}
+export function pasteImage() {
+  steps.push(page => page.locator('#draft').evaluate(async draft => {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 1
+    const jpeg = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg'))
+    const clipboardData = new DataTransfer()
+    clipboardData.items.add(new File([jpeg], 'paste.jpg', {type:jpeg.type}))
+    draft.dispatchEvent(new ClipboardEvent('paste', {clipboardData, cancelable:true}))
+  }))
+}
+export function failSend() {
+  steps.push(page => page.route('**/messages', route => route.abort(), {times:1}))
+}
 export function acceptDialog(value) {
   steps.push(page => { page.once('dialog', dialog => dialog.accept(value)) })
 }
@@ -43,6 +67,12 @@ export function rememberSession(name) {
 export function visitSession(name) {
   steps.push(page => page.goto(new URL('/?session=' + encodeURIComponent(ids.get(name)), page.url()).href))
 }
+export function chatOnly() {
+  steps.push(async (page, restartServer) => {
+    await page.goto('about:blank')
+    await page.goto(await restartServer('chat'))
+  })
+}
 export function restart() {
   steps.push(async (page, restartServer) => {
     const query = new URL(page.url()).search
@@ -63,12 +93,14 @@ async function test() {
     page.setDefaultTimeout(10000)
     const errors = []
     page.on('pageerror', error => errors.push(error))
+    let mode = 'ask'
     page.on('response', res => {
+      if (mode === 'chat' && res.url().endsWith('/api/files') && res.status() === 403) return
       if (res.status() >= 400) errors.push(new Error(res.status() + ' ' + res.url()))
     })
     async function startServer() {
       server = spawn('./prigh', ['-web'], {
-        env: { ...process.env, PORT: '0', PRIGH_FAUX: '1', PRIGH_MODE: 'ask', PRIGH_HOME: home, PRIGH_WORKSPACE: home },
+        env: { ...process.env, PORT: '0', PRIGH_FAUX: '1', PRIGH_MODE: mode, PRIGH_HOME: home, PRIGH_WORKSPACE: home },
         stdio: ['ignore', 'pipe', 'pipe']
       })
       closed = new Promise(resolve => server.once('close', resolve))
@@ -94,7 +126,8 @@ async function test() {
     const origin = await startServer()
     await page.goto(origin)
     try {
-      const restartServer = async () => {
+      const restartServer = async (nextMode = 'ask') => {
+        mode = nextMode
         server.kill()
         await closed
         return startServer()

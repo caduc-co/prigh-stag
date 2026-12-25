@@ -60,7 +60,7 @@ let render id json session =
       | J.Text "assistant", J.Text text -> section "Assistant" text
       | _ -> invalid ()) messages;
     (match json with
-     | true -> output true (J.to_string session)
+     | true -> output true (Wire.Json.to_string session)
      | false -> output false (B.contents b))
   | _ -> invalid ()
 
@@ -76,7 +76,7 @@ let run id json =
     get (S.append "/api/sessions/" id) (fun err body ->
       match err with
       | "" ->
-        (match J.parse body with
+        (match Wire.Json.parse body with
          | Ok session -> render id json session
          | Error _ -> invalid ())
       | _ -> fail err)

@@ -24,12 +24,12 @@ let finish shown reply =
     | _, true -> display (S.drop_prefix reply (S.length shown))
     | _ -> display ""; display reply
 
-let send history line active resume =
-  let pending = L.append [message "user" line] history in
-  let input = J.to_string (J.Array (L.rev pending)) in
+let send_message history turn active resume =
+  let pending = L.append [turn] history in
+  let input = Wire.Json.to_string (J.Array (L.rev pending)) in
   let parts = Ptr.make [] in
   let receive record =
-    match J.parse record with
+    match Wire.Json.parse record with
     | Ok (J.Object [("delta", J.Text delta)]) ->
       parts.* <- L.append [delta] parts.*;
       write_delta delta
@@ -45,6 +45,23 @@ let send history line active resume =
   | true -> stream_agent input active receive complete
   | false -> complete (run_agent input false active)
 
+let send history line active resume =
+  send_message history (message "user" line) active resume
+
+external read_image : string -> string = "readImage" [@@js]
+
+let image_turn args images =
+  match args with
+  | [] | ["--image"] -> prerr_endline "Usage: prigh --image FILE [--image FILE] PROMPT"; exit 2
+  | Cons * ("--image", Cons * (file, rest)) ->
+    (match Int.gt (L.length images) 2, read_image file with
+     | true, _ | _, "" -> prerr_endline "Expected up to three PNG or JPEG files, 3 MiB total"; exit 2
+     | false, uri -> image_turn rest (L.append [J.Text uri] images))
+  | _ ->
+    let turn = J.Object [("role", J.Text "user"); ("content", J.Text (S.concat " " args));
+      ("images", J.Array (L.rev images))] in
+    send_message [] turn false (fun result -> match result with Some _ -> () | None -> exit 1)
+
 let compact history =
   match history with
   | [] -> print_endline "No conversation to compact."; history
@@ -52,7 +69,7 @@ let compact history =
     let request = message "user"
       "Summarise this conversation for continuation. Preserve the user's goals, constraints, decisions, work done, relevant paths and remaining tasks. Only return the concise summary." in
     let input = J.Array (L.rev (L.append [request] history)) in
-    let summary = Core.String.strip (run_agent (J.to_string input) true false) in
+    let summary = Core.String.strip (run_agent (Wire.Json.to_string input) true false) in
     match summary with
     | "" -> prerr_endline "Compaction failed. Previous history retained."; history
     | _ ->
@@ -71,9 +88,12 @@ let turn history line active count resume =
       | None -> resume updated
       | Some request -> turn updated request active (Int.add count 1) resume)
 
+external line_editor : unit -> bool = "lineEditor" [@@js]
+external ask_line : string -> (bool -> string -> unit) -> unit = "askLine" [@@js]
+
 let prompt history =
-  print_string "you › ";
-  match read_line () with
+  let handle input =
+    match input with
   | None -> Jobs.close ()
   | Some "/quit" -> Jobs.close ()
   | Some "/diff" -> review "diff"; prompt history
@@ -89,12 +109,19 @@ let prompt history =
       match Goals.handle line with
       | None -> prompt history
       | Some (active, request) -> turn history request active 0 prompt
+  in
+  match line_editor () with
+  | false -> print_string "you › "; handle (read_line ())
+  | true ->
+    let commands = "/diff /status /log /compact /new /quit /bg /jobs /output /kill /goal /remind /skills /skill:" in
+    ask_line commands (fun ok line -> match ok with true -> handle (Some line) | false -> handle None)
 
 let _ =
   match argv () with
   | [] ->
     print_endline "Prigh   /diff   /status   /log   /bg   /jobs   /output   /kill   /goal   /remind   /compact   /new   /quit";
     prompt []
+  | Cons * ("--image", args) -> image_turn (L.append ["--image"] args) []
   | ["--sessions"] -> Web_client.list_sessions ()
   | ["--session"] -> prerr_endline "Expected session ID or new"; exit 1
   | Cons * ("--session", Cons * (id, args)) -> Web_client.connect id args

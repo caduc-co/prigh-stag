@@ -228,8 +228,74 @@ let detail s =
      | "" -> J.Object live
      | text -> J.Object (L.append live [("partial", J.Text text)]))
 
-let json r status value = r.reply status "application/json" (J.to_string value)
+let parse_messages = Wire.Json.parse
+let encode = Wire.Json.to_string
+
+let json r status value = r.reply status "application/json" (encode value)
 let error r status msg = json r status (J.Object [("error", J.Text msg)])
+
+external base64_size : string -> string -> int = "base64Size" [@@js]
+let valid_images images =
+  let check remaining items =
+    match items with
+    | [] -> true
+    | Cons * (J.Text data, rest) ->
+      let decode prefix magic =
+        let start = S.length prefix in
+        let size = base64_size (S.sub data start (Int.sub (S.length data) start)) magic in
+        match Int.lt 0 size, Int.le size remaining with
+        | true, true -> check (Int.sub remaining size) rest
+        | _ -> false
+      in
+      let png = "data:image/png;base64," in
+      let jpeg = "data:image/jpeg;base64," in
+      (match S.starts_with png data, S.starts_with jpeg data with
+       | true, _ -> decode png "89504e470d0a1a0a"
+       | _, true -> decode jpeg "ffd8ff"
+       | _ -> false)
+    | _ -> false
+  in
+  match Int.le (L.length images) 3 with
+  | true -> check 3145728 images
+  | false -> false
+
+type workspace_sink = {
+  entry : string -> bool -> unit;
+  directory : unit -> unit;
+  file : string -> unit
+}
+external chat_only : unit -> bool = "chatOnly" [@@js]
+external read_workspace : string -> int -> workspace_sink -> bool = "readWorkspace" [@@js]
+
+let allowed_name name =
+  match S.lowercase name, S.contains name '\\' with
+  | "", _ | ".", _ | "..", _ | ".git", _ | _, true -> false
+  | _ -> true
+
+let files r =
+  let invalid (_ : unit) = error r 400 "Invalid or unreadable workspace path" in
+  match chat_only () with
+  | true -> error r 403 "Files disabled"
+  | false ->
+    (match J.parse r.body with
+     | Ok (J.Object [("path", J.Text path)]) ->
+       let parts = S.split_on_char '/' path in
+       (match path, L.for_all allowed_name parts with
+        | ".", _ | _, true ->
+          let entries = Ptr.make [] in
+          let entry name directory =
+            match allowed_name name with
+            | false -> ()
+            | true -> entries.* <- L.append [J.Object [("name", J.Text name); ("directory", J.Bool directory)]] entries.*
+          in
+          let reply field value = json r 200 (J.Object [("path", J.Text path); (field, value)]) in
+          let directory (_ : unit) = reply "entries" (J.Array (L.rev entries.*)) in
+          let file content = reply "content" (J.Text content) in
+          (match read_workspace path 131072 {entry = entry; directory = directory; file = file} with
+           | true -> ()
+           | false -> invalid ())
+        | _ -> invalid ())
+     | _ -> invalid ())
 
 let main =
   let sessions = Ptr.make [] in
@@ -244,7 +310,7 @@ let main =
     let saved =
       match s.settings.temporary with
       | true -> true
-      | false -> save s.id (J.to_string (stored s))
+      | false -> save s.id (encode (stored s))
     in
     match saved with
     | false -> error r 500 "Could not save session"
@@ -253,7 +319,7 @@ let main =
       json r status value
   in
   load (fun id data ->
-    match J.parse data with
+    match parse_messages data with
     | Ok (J.Array messages) -> put (idle id "" messages (defaults false) [])
     | Ok (J.Object fields) ->
       (match L.assoc S.equal "title" fields, L.assoc S.equal "messages" fields with
@@ -274,13 +340,18 @@ let main =
           | None -> prerr_endline (S.append "Invalid settings " id))
        | _ -> prerr_endline (S.append "Invalid session " id))
     | _ -> prerr_endline (S.append "Invalid session " id));
-  let send r s content =
-    let messages = L.append s.messages [message "user" content] in
+  let send r s content images =
+    let user =
+      match images with
+      | [] -> message "user" content
+      | _ -> J.Object [("role", J.Text "user"); ("content", J.Text content); ("images", J.Array images)]
+    in
+    let messages = L.append s.messages [user] in
     let cancelled = Ptr.make false in
     let draft = preview () in
     let approval = approvals () in
     let cfg = s.settings in
-    let child = agent cfg.provider cfg.model cfg.mode cfg.temporary (J.to_string (J.Array messages)) preview_limit draft.receive approval.pipe (fun ok output ->
+    let child = agent cfg.provider cfg.model cfg.mode cfg.temporary (encode (J.Array messages)) preview_limit draft.receive approval.pipe (fun ok output ->
       match cancelled.* with
       | true -> ()
       | false ->
@@ -321,9 +392,11 @@ let main =
     | "GET", [""; ""] -> r.reply 200 "text/html" (asset "index.html")
     | "GET", [""; "index.html"] -> r.reply 200 "text/html" (asset "index.html")
     | "GET", [""; "style.css"] -> r.reply 200 "text/css" (asset "style.css")
+    | "GET", [""; "wire"; "host.mjs"] -> r.reply 200 "text/javascript" (asset "wire.mjs")
     | "GET", [""; "web.mjs"] -> r.reply 200 "text/javascript" (asset "web.mjs")
     | "GET", [""; "api"; "sessions"] ->
       json r 200 (J.Array (L.map summary sessions.*))
+    | "POST", [""; "api"; "files"] -> files r
     | "POST", [""; "api"; "search"] ->
       (match J.parse r.body with
        | Ok (J.Object [("query", J.Text raw)]) ->
@@ -419,12 +492,17 @@ let main =
         json r 200 (J.Object []))
     | "POST", [""; "api"; "sessions"; id; "messages"] ->
       existing id (fun s ->
-        match J.parse r.body with
-        | Ok (J.Object [("content", J.Text text)]) ->
-          (match S.is_empty (S.strip text) with
-           | true -> error r 400 "Empty message"
-           | false -> send r s text)
-        | _ -> error r 400 "Expected string content")
+        let submit text images =
+          match S.is_empty (S.strip text), valid_images images with
+          | true, _ -> error r 400 "Empty message"
+          | _, false -> error r 400 "Invalid images"
+          | _ -> send r s text images
+        in
+        match parse_messages r.body with
+        | Ok (J.Object [("content", J.Text text)]) -> submit text []
+        | Ok (J.Object [("content", J.Text text); ("images", J.Array images)]) -> submit text images
+        | Ok (J.Object [("images", J.Array images); ("content", J.Text text)]) -> submit text images
+        | _ -> error r 400 "Expected string content and optional images")
     | _ -> missing ()
   in
   serve (fun r ->

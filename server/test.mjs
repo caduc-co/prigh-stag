@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { get } from 'node:http'
 import { once } from 'node:events'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const home = resolve(mkdtempSync('server/.test-'))
@@ -44,6 +44,8 @@ async function request(method, route, body, status, headers = {'X-Prigh':'1'}) {
 try {
   mkdirSync(dist)
   mkdirSync(home + '/server')
+  mkdirSync(home + '/wire')
+  copyFileSync('wire/host.mjs', home + '/wire/host.mjs')
   copyFileSync('dist/server.mjs', dist + '/server.mjs')
   copyFileSync('server/host.mjs', home + '/server/host.mjs')
   for (const name of ['index.html','style.css','web.mjs']) writeFileSync(dist + '/' + name, name)
@@ -57,6 +59,10 @@ try {
     if (process.cwd() !== process.env.PRIGH_HOME || input.split('\\n').length !== 2 ||
         process.env.PRIGH_STREAM !== (messages.at(-1).content === 'off' ? '0' : '1')) process.exit(1)
     const text = messages.at(-1).content
+    if (text === 'pictures') {
+      console.log(JSON.stringify(messages.at(-1).images))
+      process.exit(0)
+    }
     if (text === 'env') {
       const {PRIGH_PROVIDER, PRIGH_MODEL, PRIGH_MODE, PRIGH_MEMORY} = process.env
       console.log([PRIGH_PROVIDER, PRIGH_MODEL, PRIGH_MODE, PRIGH_MEMORY].join(','))
@@ -206,6 +212,7 @@ try {
   probe.listen(0,'127.0.0.1')
   await once(probe,'listening')
   await start(undefined,'chat')
+  await request('POST','/api/files',{path:'.'},403)
   assert.deepEqual(await readCopy(),configured)
   const environment = async sid => (await api('POST',sid+'/messages',{content:'env'},200)).messages.at(-1).content
   assert.equal(await environment(saved),'responses,gpt-4.1-mini,chat,1')
@@ -315,6 +322,53 @@ try {
   ])
   assert.equal(expired.messages.at(-1).content,'denied')
   assert.ok(!('approval' in await readCopy()))
+  const files = (path, status=200) => request('POST','/api/files',{path},status)
+  const folder = home + '/docs'
+  mkdirSync(folder)
+  mkdirSync(folder + '/.git')
+  mkdirSync(folder + '/sub')
+  writeFileSync(folder + '/🌏', 'héllo')
+  symlinkSync(folder + '/🌏',folder + '/alias')
+  symlinkSync(folder,home + '/linked')
+  await request('POST','/api/files',{path:'.'},403,{})
+  await request('POST','/api/files',{path:1},400)
+  assert.ok((await files('.')).entries.some(e => e.name === 'docs' && e.directory))
+  assert.deepEqual((await files('docs')).entries.sort((a,b) => a.name < b.name ? -1 : 1),
+    [{name:'sub',directory:true},{name:'🌏',directory:false}])
+  assert.deepEqual(await files('docs/🌏'),{path:'docs/🌏',content:'héllo'})
+  for (const name of ['',folder,'..','docs/../docs','docs/.git','linked/🌏','docs/alias'])
+    await files(name,400)
+  linkSync(folder + '/🌏',folder + '/hard')
+  await files('docs/hard',400)
+  await files('docs/🌏',400)
+  writeFileSync(folder + '/limit','a'.repeat(131072))
+  assert.equal((await files('docs/limit')).content.length,131072)
+  for (const data of [Buffer.from([255]),'a\0b','a'.repeat(131073)]) {
+    writeFileSync(folder + '/limit',data)
+    await files('docs/limit',400)
+  }
+
+  const photo = '/' + (await api('POST','',{},201)).id
+  const post = (images,content='pictures',status=400) =>
+    api('POST',photo+'/messages',{images,content},status)
+  const png = 'data:image/png;base64,'
+  const small = png + 'iVBORw0KGgo='
+  const images = [small,'data:image/jpeg;base64,/9j/',small]
+  for (const bad of [null,small,[1],['https://example.org'],['data:image/gif;base64,YQ=='],
+                     [png],[png+'!'],[png+'/9j/'],[small+'!'],[png+'iVBORw0KGgp='],[small.replace('png','jpeg')],[...images,small]]) await post(bad)
+  await post(images,'  ')
+  await api('POST',photo+'/messages',{images},400)
+  await api('POST',photo+'/messages',{content:'ok',images,extra:true},400)
+  const large = png + 'iVBORw0KGgoA' + 'A'.repeat(4*1024*1024-12)
+  await post([large,small])
+  await post([large+'AA=='])
+  assert.equal((await post([large],'limit',200)).messages[0].images[0].length,large.length)
+  const resultPhotos = await post(images,'pictures',200)
+  assert.deepEqual(JSON.parse(resultPhotos.messages.at(-1).content),images)
+  await stop()
+  await start()
+  assert.deepEqual((await api('GET',photo,undefined,200)).messages.at(-2),
+    {role:'user',content:'pictures',images})
   console.log('Server checks passed')
 } finally {
   probe.close()

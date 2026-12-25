@@ -23,6 +23,7 @@ $(NODE_APPS): compiler
 web: compiler
 	$(DRIVER) compile --target=$(WEB_TARGET) -o dist/web.mjs web
 	cp web/index.html web/style.css dist/
+	cp wire/host.mjs dist/wire.mjs
 
 test: all
 	node --test test/*.test.mjs $(wildcard */test.mjs)

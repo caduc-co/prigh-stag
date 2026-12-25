@@ -12,7 +12,7 @@ let fail msg =
   exit 1
 
 let parse raw =
-  match J.parse raw with
+  match Wire.Json.parse raw with
   | Ok v -> v
   | Error _ -> fail "Invalid stream JSON"
 
@@ -40,7 +40,7 @@ let emit parts s =
   | "" -> ()
   | _ ->
     add parts s;
-    preview (S.append (J.to_string (J.Object [("delta", J.Text s)])) "\n")
+    preview (S.append (Wire.Json.to_string (J.Object [("delta", J.Text s)])) "\n")
 
 (* OpenAI may interleave fragments from several calls in one choice. *)
 type call = {id : ptr[list[string]]; name : ptr[list[string]]; args : ptr[list[string]]}
@@ -146,7 +146,7 @@ let post url headers body receive =
     | false -> body
     | true ->
       match parse body with
-      | J.Object fields -> J.to_string (J.Object (L.append [("stream", J.Bool true)] fields))
+      | J.Object fields -> Wire.Json.to_string (J.Object (L.append [("stream", J.Bool true)] fields))
       | _ -> fail "Invalid request"
   in
   let claude = S.equal (S.lowercase (env "PRIGH_PROVIDER")) "anthropic" in
@@ -181,7 +181,7 @@ let post url headers body receive =
   let finish _ =
     dispatch ();
     match complete.* with
-    | true -> receive (J.to_string (response ()))
+    | true -> receive (Wire.Json.to_string (response ()))
     | false -> fail "Incomplete provider stream"
   in
   request url headers payload enabled line finish receive

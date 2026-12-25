@@ -19,7 +19,7 @@ let text row key =
   | _ -> ""
 
 let request path body =
-  match J.parse (http path body) with
+  match Wire.Json.parse (http path body) with
   | Ok value -> value
   | Error _ -> J.Null
 
@@ -32,7 +32,7 @@ let list_sessions (_ : unit) =
 let show row = display (S.concat ": " [text row "role"; text row "content"])
 
 let send path line =
-  let body = J.to_string (J.Object [("content", J.Text line)]) in
+  let body = Wire.Json.to_string (J.Object [("content", J.Text line)]) in
   let result = request (S.append path "/messages") body in
   match field result "messages" with
   | J.Array messages ->
@@ -66,7 +66,7 @@ let dispatch path line =
     match S.starts_with "/rename " line with
     | true ->
       let title = S.strip (S.drop_prefix line 8) in
-      action path "/rename" (J.to_string (J.Object [("title", J.Text title)]))
+      action path "/rename" (Wire.Json.to_string (J.Object [("title", J.Text title)]))
     | false ->
       match send path line with
       | true -> Some path

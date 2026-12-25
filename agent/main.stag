@@ -21,7 +21,7 @@ let fail msg =
   exit 1
 
 let parse s =
-  match J.parse s with
+  match Wire.Json.parse s with
   | Ok v -> v
   | Error e -> fail (S.append "Invalid JSON: " e.message)
 
@@ -68,10 +68,10 @@ let confirm_edit file preview =
      | false ->
        let id = proposal_id () in
        let request = J.Object [("id", J.Text id); ("preview", J.Text preview)] in
-       match exchange (J.to_string request) with
+       match exchange (Wire.Json.to_string request) with
        | Error e -> Error e
        | Ok raw ->
-         match J.parse raw with
+         match Wire.Json.parse raw with
          | Error _ -> Error "Invalid edit decision"
          | Ok obj ->
            match S.equal id (get obj "id"), field obj "allow" with
@@ -171,7 +171,7 @@ let patch path changes =
           let segment = S.sub data from (Int.sub start from) in
           Ok (S.concat "" [segment; fresh; suffix])
   in
-  match editing, J.parse changes with
+  match editing, Wire.Json.parse changes with
   | false, _ -> Error "Editing disabled"
   | true, Ok (J.Array rows) ->
     (match rows, Int.gt (L.length rows) 32 with
@@ -224,12 +224,12 @@ let invoke name args =
   | "subagent", true, _ ->
     (match S.strip (get args "task") with
      | "" -> Error "Expected a task"
-     | task -> extension name "" "" (J.to_string (J.Object [("task", J.Text task)])))
+     | task -> extension name "" "" (Wire.Json.to_string (J.Object [("task", J.Text task)])))
   | "mcp_list", _, true -> extension name "" "" "{}"
   | "mcp_call", _, true ->
-    (match J.parse (get args "arguments") with
+    (match Wire.Json.parse (get args "arguments") with
      | Ok (J.Object fields) ->
-       extension name (get args "server") (get args "tool") (J.to_string (J.Object fields))
+       extension name (get args "server") (get args "tool") (Wire.Json.to_string (J.Object fields))
      | _ -> Error "Expected arguments encoded as a JSON object string")
   | _ -> Error "Tool disabled"
 
@@ -409,7 +409,7 @@ let compact history =
     match Int.gt limit 0 with
     | false -> history
     | true ->
-      let bytes = S.length (J.to_string (J.Array history)) in
+      let bytes = S.length (Wire.Json.to_string (J.Array history)) in
       match L.partition (fun m -> S.equal (get m "role") "system") history with
       | systems, turns ->
         let count = Int.sub (L.length turns) 5 in
@@ -418,7 +418,7 @@ let compact history =
           let older = L.take count turns in
           let instruction = message "user" (J.Text
             "Write a short continuation summary. Preserve goals, constraints, file paths, decisions, completed work and outstanding tasks. Return only the summary.") in
-          let input = J.to_string (J.Array (L.append older [instruction])) in
+          let input = Wire.Json.to_string (J.Array (L.append older [instruction])) in
           let summary = S.strip (summarise input) in
           (match summary, Int.lt (S.length summary) (S.length input) with
            | "", _ | _, false -> history
@@ -480,7 +480,7 @@ let online original =
     | _, _, true -> [("x-api-key", J.Text key); ("anthropic-version", J.Text "2023-06-01")]
     | _, _, false -> [("authorization", J.Text (S.append "Bearer " key))]
   in
-  let headers = J.to_string (J.Object (L.append (L.append custom_headers auth) [("content-type", J.Text "application/json")])) in
+  let headers = Wire.Json.to_string (J.Object (L.append (L.append custom_headers auth) [("content-type", J.Text "application/json")])) in
   let model = fallback (env "PRIGH_MODEL") (choose "claude-sonnet-4-6" (compatible "gpt-4o-mini" "deepseek-chat")) in
   let system m = S.equal (get m "role") "system" in
   let systems = L.filter system history in
@@ -498,7 +498,7 @@ let online original =
   in
   let fixed = L.append options [("model", J.Text model)] in
   let loop messages budget =
-    let body = J.to_string (J.Object (L.append fixed [("messages", J.Array messages)])) in
+    let body = Wire.Json.to_string (J.Object (L.append fixed [("messages", J.Array messages)])) in
     let next assistant calls =
       let left = Int.sub budget (L.length calls) in
       match Int.lt left 0 with
@@ -549,7 +549,7 @@ let online original =
     | _ -> Stream.post url headers body receive
   in
   let conversation = L.filter (fun m -> Bool.not (system m)) history in
-  loop (choose conversation history) (match mode with | "chat" -> 0 | _ -> 12)
+  loop (L.map (Media.encode provider) (choose conversation history)) (match mode with | "chat" -> 0 | _ -> 12)
 
 let validate m =
   match get m "role", field m "content" with
@@ -580,7 +580,9 @@ let run line =
            | Error e -> fail e
            | Ok expanded ->
              let prev = L.take (Int.sub (L.length history) 1) history in
-             online (L.append prev [message "user" (J.Text expanded)]))
+             let turn = J.Object [("role", J.Text "user"); ("content", J.Text expanded);
+               ("images", field latest "images")] in
+             online (L.append prev [turn]))
         | _ ->
           match Skills.listing false skills with
           | "" -> online history

@@ -12,6 +12,11 @@ external reload : unit -> unit = "reload" [@@js]
 external mock : string -> string -> unit = "mock" [@@js]
 external hold : string -> unit = "hold" [@@js]
 external respond : string -> unit = "respond" [@@js]
+external oversized_image : unit -> unit = "oversizedImage" [@@js]
+external chat_only : unit -> unit = "chatOnly" [@@js]
+external upload_image : unit -> unit = "uploadImage" [@@js]
+external paste_image : unit -> unit = "pasteImage" [@@js]
+external fail_send : unit -> unit = "failSend" [@@js]
 external run : unit -> unit = "run" [@@js]
 
 let prompt = "read proof.txt"
@@ -147,6 +152,42 @@ let check_approval _unit =
   click "#send";
   visible ".assistant" "<proof> & after"
 
+let check_attachments _unit =
+  fixture "excerpt.txt" "skip me\n<sample> & proof\n```\nomit me\n";
+  click "#new";
+  visible "#images:enabled" "Add images";
+  upload_image ();
+  visible "#attachments img" "";
+  visible "#send:disabled" "";
+  click "#files";
+  click "#entries [data-value='excerpt.txt']";
+  visible "#source" "2  <sample> & proof";
+  fill "#first" "2";
+  fill "#last" "3";
+  click "#range button";
+  oversized_image ();
+  visible "#error" "3 MiB total";
+  hidden "#attachments [aria-label='Remove image 2']" "";
+  paste_image ();
+  visible "#attachments [aria-label='Remove image 2']" "";
+  paste_image ();
+  visible "#attachments [aria-label='Remove image 3']" "";
+  paste_image ();
+  visible "#error" "up to 3";
+  click "[aria-label='Remove image 3']";
+  fail_send ();
+  click "#send";
+  visible "#error" "Could not reach";
+  visible "#attachments [aria-label='Remove image 2']" "";
+  click "#send";
+  visible ".assistant" "Faux";
+  reload ();
+  visible ".user" "excerpt.txt:2-3\n````\n<sample> & proof\n```\n````";
+  hidden ".user" "omit me";
+  hidden ".user" "skip me";
+  visible ".user img[alt='Attachment 1'][src^='data:image/png;base64,']" "";
+  visible ".user img[alt='Attachment 2'][src^='data:image/jpeg;base64,']" ""
+
 let check_stream _unit =
   let detail = "/api/sessions/mock" in
   let final = "{\"id\":\"mock\",\"busy\":false,\"messages\":[{\"role\":\"user\",\"content\":\"test stream\"},{\"role\":\"assistant\",\"content\":\"Final reply\"}]}" in
@@ -233,5 +274,9 @@ let main =
   visible "#sessions" "No sessions yet";
   check_settings ();
   check_approval ();
+  check_attachments ();
   check_stream ();
+  chat_only ();
+  visible "#status" "Connected";
+  visible "#files:disabled" "Files disabled in chat-only mode";
   run ()
