@@ -16,6 +16,7 @@
 <aside id="sidebar">
   <div class="brand"><svg><use href="#mark"/></svg>Prigh</div>
   <button id="new" data-action="new"><b>＋</b> New session <kbd>⌘ / Ctrl K</kbd></button>
+  <button id="temporary" data-action="temporary" title="Kept in memory until the server stops">New temporary chat</button>
   <h2>Sessions</h2>
   <input id="filter" type="search" aria-label="Filter sessions" aria-controls="sessions" placeholder="Filter sessions">
   <nav id="sessions" aria-label="Sessions"></nav>
@@ -50,7 +51,14 @@
   </section>
   <footer>
     <div id="error" role="alert"></div>
-    <form>
+    <div class="options">
+      <button id="settings" data-action="settings" aria-haspopup="dialog" aria-label="Chat settings" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 7h4m6 0h10M2 17h10m6 0h4"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>
+        <span id="model-label">Server defaults</span><span id="mode-label"></span>
+      </button>
+      <span id="memory" role="status" hidden>Temporary · in memory only</span>
+    </div>
+    <form id="composer">
       <textarea id="draft" aria-label="Message Prigh" placeholder="Message Prigh…" rows="1"></textarea>
       <button id="stop" type="button" data-action="stop" aria-label="Stop generation" hidden>Stop</button>
       <button id="send" type="submit" aria-label="Send message" disabled>↑</button>
@@ -58,6 +66,36 @@
     <small>Enter to send <span>·</span> Shift + Enter for a new line <span>·</span> / to focus</small>
   </footer>
 </main>
+<dialog id="preferences" aria-labelledby="settings-title">
+  <form id="settings-form">
+    <h2 id="settings-title">Chat settings</h2>
+    <p>Overrides apply only to this chat. Leave fields at their defaults to use the server configuration.</p>
+    <label>Provider
+      <select id="provider">
+        <option value="">Server default</option>
+        <option value="openai">OpenAI</option>
+        <option value="responses">OpenAI Responses</option>
+        <option value="anthropic">Anthropic</option>
+        <option value="deepseek">DeepSeek</option>
+      </select>
+    </label>
+    <label>Model ID
+      <input id="model" maxlength="256" placeholder="Server default" autocomplete="off" spellcheck="false">
+    </label>
+    <label>Mode
+      <select id="mode">
+        <option value="">Server default</option>
+        <option value="chat">Chat · read-only</option>
+        <option value="plan">Plan · read-only</option>
+      </select>
+    </label>
+    <div class="actions">
+      <button type="button" data-action="defaults">Use defaults</button>
+      <button type="button" data-action="cancel">Cancel</button>
+      <button id="save" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
 <script>
 const el = id => document.getElementById(id)
 // Stag strings hold UTF-8 bytes.
@@ -102,6 +140,9 @@ globalThis.__stag_externals = {
     else url.searchParams.delete('session')
     history.replaceState(history.state, '', url)
   },
+  value: id => bytes(el(id).value),
+  setValue: (id, value) => el(id).value = str(value),
+  dialog: open => open ? el('preferences').showModal() : el('preferences').close(),
   input: () => bytes(draft.value),
   fill(s) { draft.value = str(s); resize() },
   focusInput: () => draft.focus(),
@@ -115,10 +156,12 @@ globalThis.__stag_externals = {
         setTimeout(() => button.textContent = 'Copy', 1800)
       } else action(button.dataset.action, bytes(button.dataset.value || ''))
     })
-    document.querySelector('form').onsubmit = e => { e.preventDefault(); action('send','') }
+    el('settings-form').onsubmit = e => { e.preventDefault(); action('save','') }
+    el('composer').onsubmit = e => { e.preventDefault(); action('send','') }
     el('filter').oninput = e => action('filter', bytes(e.target.value))
     draft.oninput = () => { resize(); action('input','') }
     document.addEventListener('keydown', e => {
+      if (el('preferences').open) return
       if (e.target === el('filter') && e.key !== 'Escape') return
       if (!e.isComposing && !e.altKey && key(e.key, e.ctrlKey || e.metaKey, e.shiftKey, e.target === draft))
         e.preventDefault()

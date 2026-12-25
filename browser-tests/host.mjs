@@ -5,16 +5,18 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const { chromium } = await import(join(process.env.PLAYWRIGHT_DRIVER, 'index.mjs'))
+const decode = value => Buffer.from(value, 'latin1').toString('utf8')
 const steps = []
 const fixtures = []
 export function fixture(name, text) { fixtures.push([name, text]) }
 export function fill(selector, value) { steps.push(page => page.locator(selector).fill(value)) }
+export function choose(selector, value) { steps.push(page => page.locator(selector).selectOption(value)) }
 export function click(selector) { steps.push(page => page.locator(selector).click()) }
 export function visible(selector, hasText) {
-  steps.push(page => page.locator(selector, { hasText }).waitFor({ state: 'visible' }))
+  steps.push(page => page.locator(selector, { hasText: decode(hasText) }).waitFor({ state: 'visible' }))
 }
 export function hidden(selector, hasText) {
-  steps.push(page => page.locator(selector, { hasText }).waitFor({ state: 'hidden' }))
+  steps.push(page => page.locator(selector, { hasText: decode(hasText) }).waitFor({ state: 'hidden' }))
 }
 export function acceptDialog(value) {
   steps.push(page => { page.once('dialog', dialog => dialog.accept(value)) })

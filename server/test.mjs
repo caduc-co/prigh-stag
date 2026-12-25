@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
 import { get } from 'node:http'
 import { once } from 'node:events'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const home = resolve(mkdtempSync('server/.test-'))
 const dist = home + '/dist'
 let child, base
-async function start(stream) {
+const probe = createServer()
+async function start(stream, mode='plan') {
   child = spawn(process.execPath, [dist + '/server.mjs'], {
-    env: { ...process.env, PRIGH_STREAM: stream, PORT: '0', PRIGH_HOME: home, PRIGH_WORKSPACE: home, PRIGH_FAUX: '1' },
+    env: { ...process.env, PRIGH_MODE: mode, PRIGH_PROVIDER: 'anthropic', PRIGH_MODEL: 'default',
+      PRIGH_MEMORY: '1', TEST_PORT: probe.address()?.port, PRIGH_STREAM: stream, PORT: '0', PRIGH_HOME: home, PRIGH_WORKSPACE: home, PRIGH_FAUX: '1' },
     stdio: ['ignore', 'pipe', 'inherit']
   })
   const [line] = await once(child.stdout, 'data', {signal: AbortSignal.timeout(5000)})
@@ -35,6 +38,7 @@ try {
   copyFileSync('server/host.mjs', home + '/server/host.mjs')
   for (const name of ['index.html','style.css','web.mjs']) writeFileSync(dist + '/' + name, name)
   writeFileSync(dist + '/agent.mjs', `
+    import {spawn} from 'node:child_process'
     import {readFileSync,writeSync} from 'node:fs'
     import {setTimeout as delay} from 'node:timers/promises'
     const input = readFileSync(0, 'utf8')
@@ -42,6 +46,15 @@ try {
     if (process.cwd() !== process.env.PRIGH_HOME || input.split('\\n').length !== 2 ||
         process.env.PRIGH_STREAM !== (messages.at(-1).content === 'off' ? '0' : '1')) process.exit(1)
     const text = messages.at(-1).content
+    if (text === 'env') {
+      const {PRIGH_PROVIDER, PRIGH_MODEL, PRIGH_MODE, PRIGH_MEMORY} = process.env
+      console.log([PRIGH_PROVIDER, PRIGH_MODEL, PRIGH_MODE, PRIGH_MEMORY].join(','))
+      process.exit(0)
+    }
+    if (text === 'tree') {
+      spawn(process.execPath, ['-e', "require('net').connect(+process.env.TEST_PORT,'127.0.0.1');setTimeout(()=>process.exit(),10000)"])
+      await delay(10000)
+    }
     if (process.env.PRIGH_STREAM === '1') {
       const data = Buffer.from('bad\\n{"delta":42}\\n{"delta":"draft "}\\n{"delta":"🌏\\\\n"}\\n')
       const cut = data.indexOf('🌏') + 2
@@ -73,7 +86,7 @@ try {
   assert.deepEqual(await api('GET','',undefined,200),[session])
   const send = (content, status=200) => api('POST',id+'/messages',{content},status)
   const action = (name, body={}, status=200) => api('POST',id+'/'+name,body,status)
-  for (const name of ['rename','fork','stop']) {
+  for (const name of ['rename','fork','stop','settings']) {
     await api('POST',id+'/'+name,{},403,{})
     await action(name,{extra:true},400)
     await api('POST','/missing/'+name,{},404)
@@ -117,6 +130,8 @@ try {
   assert.deepEqual(await api('GET','',undefined,200),[{id:session.id,title}])
   const interrupted = send('cancel me',409)
   assert.deepEqual(await preview(),[...renamed.messages,{role:'user',content:'cancel me'}])
+  const cfg = {provider:'responses',model:'gpt-4.1-mini',mode:'plan'}
+  await action('settings',cfg,409)
   await action('rename',{title:'busy'},409)
   await action('fork',{},409)
   await action('stop',{extra:true},400)
@@ -141,8 +156,59 @@ try {
   await api('DELETE',id,undefined,200)
   await api('GET',id,undefined,404)
   assert.deepEqual(await readCopy(),copy)
+  for (const body of [{temporary:false},{temporary:true,key:'secret'}])
+    await api('POST','',body,400)
+  const settings = (sid,body,status=200) => api('POST',sid+'/settings',body,status)
+  const saved = '/'+copy.id
+  for (const patch of [{provider:'unknown'},{mode:'auto-edit'},{mode:'ask'},{model:1},
+                       {temporary:true},{apiKey:'secret'},{model:'sk-secret'},{model:'a\\nb'}])
+    await settings(saved,{...cfg,...patch},400)
+  const configured = await settings(saved,cfg)
+  assert.deepEqual(configured.settings,{...cfg,temporary:false})
+  assert.deepEqual(await api('GET','',undefined,200),[{id:copy.id,title}])
+  await stop()
+  probe.listen(0,'127.0.0.1')
+  await once(probe,'listening')
+  await start(undefined,'chat')
+  assert.deepEqual(await readCopy(),configured)
+  const environment = async sid => (await api('POST',sid+'/messages',{content:'env'},200)).messages.at(-1).content
+  assert.equal(await environment(saved),'responses,gpt-4.1-mini,chat,1')
+  const empty = {provider:'',model:'',mode:''}
+  assert.ok(!('settings' in await settings(saved,empty)))
+  assert.equal(await environment(saved),'anthropic,default,chat,1')
+
+  const temp = await api('POST','',{temporary:true},201)
+  assert.ok(!('settings' in temp))
+  const sid = '/'+temp.id
+  assert.deepEqual((await api('GET',sid,undefined,200)).settings,{...empty,temporary:true})
+  const opts = {provider:'deepseek',model:'deepseek-chat',mode:'chat'}
+  await settings(sid,opts)
+  await api('POST',sid+'/rename',{title:'private'},200)
+  const fork = await api('POST',sid+'/fork',{},200)
+  assert.deepEqual(fork.settings,{...opts,temporary:true})
+  assert.equal(await environment('/'+fork.id),'deepseek,deepseek-chat,chat,0')
+  for (const session of [temp,fork])
+    assert.equal(existsSync(home+'/sessions/'+session.id+'.json'),false)
+  await api('DELETE',sid,undefined,200)
+
+  if (process.platform !== 'win32') {
+    for (const shutdown of [false,true]) {
+      const signal = AbortSignal.timeout(3000)
+      const connection = once(probe,'connection',{signal})
+      const pendingTree = api('POST',saved+'/messages',{content:'tree'},409)
+        .catch(error => { if (!shutdown || error.name !== 'TypeError') throw error })
+      const [socket] = await connection
+      const closed = once(socket,'close',{signal})
+      if (shutdown) await stop()
+      else await api('POST',saved+'/stop',{},200)
+      await Promise.all([closed,pendingTree])
+    }
+  } else await stop()
+  await start()
+  await api('GET','/'+fork.id,undefined,404)
   console.log('Server checks passed')
 } finally {
+  probe.close()
   await stop()
   rmSync(home,{recursive:true})
 }

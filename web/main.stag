@@ -14,6 +14,9 @@ external confirm : string -> bool = "confirmDelete" [@@js]
 external ask_title : string -> string = "askTitle" [@@js]
 external session_param : unit -> string = "sessionParam" [@@js]
 external set_session : string -> unit = "setSession" [@@js]
+external read_value : string -> string = "value" [@@js]
+external set_value : string -> string -> unit = "setValue" [@@js]
+external dialog : bool -> unit = "dialog" [@@js]
 external input : unit -> string = "input" [@@js]
 external fill : string -> unit = "fill" [@@js]
 external focus : unit -> unit = "focusInput" [@@js]
@@ -48,6 +51,29 @@ let field key obj =
      | None -> J.Null)
   | _ -> J.Null
 let get key obj = match field key obj with J.Text s -> s | _ -> ""
+let settings = Ptr.make J.Null
+let provider s = match s with "openai" -> s | "responses" -> s | "anthropic" -> s | "deepseek" -> s | _ -> ""
+let mode s = match s with "chat" -> s | "plan" -> s | _ -> ""
+let populate obj =
+  set_value "provider" (provider (get "provider" obj));
+  set_value "model" (get "model" obj);
+  set_value "mode" (mode (get "mode" obj))
+
+let show_settings obj =
+  settings.* <- obj;
+  hide "memory" (match field "temporary" obj with J.Bool true -> false | _ -> true);
+  let vendor = match provider (get "provider" obj) with
+    | "openai" -> "OpenAI" | "responses" -> "OpenAI Responses"
+    | "anthropic" -> "Anthropic" | "deepseek" -> "DeepSeek" | _ -> ""
+  in
+  label "model-label" (match vendor, get "model" obj with
+    | "", "" -> "Server defaults"
+    | "", model -> model
+    | _, "" -> vendor
+    | _, model -> M.join [vendor; " · "; model]);
+  label "mode-label" (match get "mode" obj with
+    | "chat" -> "Chat · read-only" | "plan" -> "Plan · read-only" | _ -> "")
+
 let name obj = match get "title" obj with "" -> "New session" | s -> s
 let message role content =
   match role with
@@ -67,6 +93,10 @@ let controls (_ : unit) =
   disable "fork" unavailable;
   hide "stop" (match busy.* with true -> false | false -> true);
   disable "new" pending.*;
+  disable "temporary" pending.*;
+  let blocked = match loading (), cached.* with true, _ -> true | _, J.Null -> true | _ -> locked in
+  disable "settings" blocked;
+  disable "save" blocked;
   disable "send" (match S.strip (input ()) with "" -> true | _ -> (match loading () with true -> true | false -> locked))
 
 let invalidate (_ : unit) =
@@ -127,6 +157,7 @@ let display raw obj =
   | false ->
     let fresh = S.is_empty last.* in
     last.* <- raw;
+    show_settings (field "settings" obj);
     title.* <- name obj;
     label "title" title.*;
     busy.* <- (match field "busy" obj with J.Bool true -> true | _ -> false);
@@ -138,6 +169,8 @@ let display raw obj =
 
 let reset id =
   invalidate ();
+  dialog false;
+  show_settings J.Null;
   select id;
   last.* <- "";
   history.* <- "";
@@ -176,6 +209,7 @@ let poll (_ : unit) =
       match data with
       | J.Array xs ->
         cached.* <- data;
+        controls ();
         (match L.find (fun obj -> S.equal (get "id" obj) selected.*) xs with
          | Some _ -> ()
          | None ->
@@ -202,8 +236,9 @@ let finish (_ : unit) =
   poll ()
 let failed reason = error reason; finish ()
 
-let create next failure =
-  call "POST" api "{}" (fun _ obj ->
+let create temporary next failure =
+  let body = match temporary with true -> "{\"temporary\":true}" | false -> "{}" in
+  call "POST" api body (fun _ obj ->
     match get "id" obj with
     | "" -> failure "Missing session ID"
     | id -> reset id; next id) failure
@@ -233,7 +268,7 @@ let send (_ : unit) =
         (fun raw obj -> invalidate (); last.* <- ""; display raw obj; finish ())
         restore
     in
-    (match selected.* with "" -> create post restore | id -> post id)
+    (match selected.* with "" -> create false post restore | id -> post id)
   | _ -> ()
 
 let update kind body =
@@ -248,6 +283,16 @@ let update kind body =
     display raw obj;
     finish ();
     focus ()) failed
+
+let save_settings (_ : unit) =
+  let body = J.to_string (J.Object [
+    ("provider", J.Text (provider (read_value "provider")));
+    ("model", J.Text (S.strip (read_value "model")));
+    ("mode", J.Text (mode (read_value "mode")))]) in
+  dialog false;
+  match selected.* with
+  | "" -> start (); create false (fun _ -> update "settings" body) failed
+  | _ -> update "settings" body
 
 let menu state = drawer.* <- state; toggle "drawer" state
 let action kind value =
@@ -268,7 +313,12 @@ let action kind value =
   | "fork", false -> (match busy.* with false -> update "fork" "{}" | true -> ())
   | "send", _ -> send ()
   | "open", false -> menu false; reset value; poll ()
-  | "new", false -> menu false; start (); create (fun _ -> finish (); focus ()) failed
+  | "settings", false -> populate settings.*; dialog true
+  | "defaults", _ -> populate J.Null
+  | "cancel", _ -> dialog false
+  | "save", false -> (match busy.*, loading () with false, false -> save_settings () | _ -> ())
+  | "new", false -> menu false; start (); create false (fun _ -> finish (); focus ()) failed
+  | "temporary", false -> menu false; start (); create true (fun _ -> finish (); focus ()) failed
   | "delete", false ->
     (match selected.*, busy.* with
      | "", _ -> ()

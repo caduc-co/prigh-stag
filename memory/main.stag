@@ -1,0 +1,86 @@
+module J = Serialization.Json
+module S = Core.String
+module L = Core.List
+
+external read : bool -> string = "memoryRead" [@@js]
+external save : string -> bool = "memorySave" [@@js]
+
+let fail msg = prerr_endline msg; exit 1
+
+let usage (_ : unit) =
+  prerr_endline "Usage: prigh memory list|get NAME|set NAME TEXT|forget NAME|on|off";
+  exit 2
+
+let printable c =
+  let n = Core.Char.code c in
+  match Int.lt n 32, Int.equal n 127 with
+  | false, false -> true
+  | _ -> false
+
+let validate name body =
+  (match S.strip name, Int.gt (S.length name) 128, S.for_all printable name with
+   | "", _, _ | _, true, _ | _, _, false -> fail "Expected a nonblank name up to 128 bytes without control characters"
+   | _ -> ());
+  let allowed c = match c with '\t' | '\n' | '\r' -> true | _ -> printable c in
+  match S.strip body, Int.gt (S.length body) 4096, S.for_all allowed body with
+  | "", _, _ | _, true, _ | _, _, false -> fail "Expected nonblank note text up to 4096 bytes"
+  | _ -> ()
+
+let render notes =
+  let line pair = match pair with | (name, body) ->
+    validate name body;
+    S.concat "" [name; ": "; body; "\n"]
+  in
+  (match Int.gt (L.length notes) 64 with true -> fail "Memory limit is 64 notes" | false -> ());
+  let text = S.concat "" (L.map line notes) in
+  match Int.gt (S.length text) 16384 with
+  | true -> fail "Memory context exceeds 16384 bytes"
+  | false -> text
+
+let load edit =
+  let invalid (_ : unit) = fail "Cannot read memory or invalid memory data" in
+  let decode pair = match pair with | (name, value) ->
+    match value with
+    | J.Text body -> (name, body)
+    | _ -> invalid ()
+  in
+  match read edit with
+  | "" -> (false, [])
+  | "busy" -> fail "Memory busy (notes.json.tmp exists)"
+  | data ->
+    match J.parse data with
+    | Ok (J.Array [J.Bool enabled; J.Object fields]) -> (enabled, L.map decode fields)
+    | _ -> invalid ()
+
+let write enabled notes =
+  let _ = render notes in
+  let fields = L.map (fun pair -> match pair with | (name, body) -> (name, J.Text body)) notes in
+  match save (J.to_string (J.Array [J.Bool enabled; J.Object fields])) with
+  | true -> ()
+  | false -> fail "Cannot save memory"
+
+let main : unit =
+  let args = argv () in
+  let edit =
+    match args with
+    | ["list"] | ["context"] | ["get"; _] -> false
+    | ["on"] | ["off"] | ["forget"; _] | ["set"; _; _] -> true
+    | _ -> usage ()
+  in
+  match load edit with | (enabled, notes) ->
+  let text = render notes in
+  let without name = L.filter (fun pair -> match pair with | (key, _) -> Bool.not (S.equal name key)) notes in
+  let lookup name =
+    match L.assoc S.equal name notes with
+    | None -> fail "No such memory note"
+    | Some body -> body
+  in
+  match args with
+  | ["list"] -> L.iter (fun pair -> match pair with | (name, _) -> print_endline name) notes
+  | ["get"; name] -> print_endline (lookup name)
+  | ["set"; name; body] -> write enabled (L.append (without name) [(name, body)])
+  | ["forget"; name] -> let _ = lookup name in write enabled (without name)
+  | ["on"] -> write true notes
+  | ["off"] -> write false notes
+  | ["context"] -> (match enabled with true -> print_string text | false -> ())
+  | _ -> usage ()

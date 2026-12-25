@@ -6,6 +6,25 @@ const result = (ok, message) => ({
   $tag: ok ? 'Ok' : 'Error', _0: Buffer.from(message).toString('latin1')
 })
 
+export function memoryContext() {
+  if (process.env.PRIGH_MEMORY === '0') return ''
+  const path = fileURLToPath(new URL('../dist/memory.mjs', import.meta.url))
+  const child = spawnSync(process.execPath, [path, 'context'], {
+    env: process.env, timeout: 5000, maxBuffer: 128 * 1024, stdio: ['ignore', 'pipe', 'ignore']
+  })
+  return child.status === 0 ? child.stdout.toString('latin1') : ''
+}
+
+export function summariseHistory(input) {
+  const path = fileURLToPath(new URL('../dist/agent.mjs', import.meta.url))
+  const child = spawnSync(process.execPath, [path], {
+    env: {...process.env, PRIGH_STREAM:'0', PRIGH_MODE:'chat', PRIGH_INTERACTIVE:'0',
+      PRIGH_MEMORY:'0', PRIGH_COMPACT_BYTES:'0'},
+    input: Buffer.from(input + '\n', 'latin1'), timeout: 100000, maxBuffer: 256 * 1024
+  })
+  return child.status === 0 ? child.stdout.toString('latin1') : ''
+}
+
 export function runExtension(name, server, tool, input) {
   const delegate = name === 'subagent'
   const executable = delegate ? 'delegate' : 'mcp'

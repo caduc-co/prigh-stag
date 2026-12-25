@@ -1,5 +1,6 @@
 external fixture : string -> string -> unit = "fixture" [@@js]
 external fill : string -> string -> unit = "fill" [@@js]
+external choose : string -> string -> unit = "choose" [@@js]
 external click : string -> unit = "click" [@@js]
 external visible : string -> string -> unit = "visible" [@@js]
 external hidden : string -> string -> unit = "hidden" [@@js]
@@ -46,6 +47,55 @@ let original_prompt = "read original.txt"
 let original_reply = "Original history only"
 let branch_prompt = "read branch.txt"
 let branch_reply = "Branch history only"
+
+let check_settings _unit =
+  click "#settings";
+  choose "#provider" "openai";
+  fill "#model" "  test-model  ";
+  choose "#mode" "chat";
+  click "#save";
+  visible "#model-label" "OpenAI · test-model";
+  visible "#mode-label" "Chat · read-only";
+  rename "Saved chat";
+  remember_session "Saved chat";
+  click "#temporary";
+  visible "#memory" "Temporary";
+  visible "#model-label" "Server defaults";
+  hidden "#mode-label" "Chat";
+  click "#settings";
+  choose "#provider" "anthropic";
+  fill "#model" "preview";
+  choose "#mode" "plan";
+  click "#save";
+  visible "#model-label" "Anthropic · preview";
+  visible "#mode-label" "Plan · read-only";
+  rename "Scratch";
+  remember_session "Scratch";
+  click "#fork";
+  visible "#sessions [aria-current=false]" "Scratch";
+  remember_session "Scratch fork";
+  reload ();
+  visible "#memory" "Temporary";
+  visible "#mode-label" "Plan · read-only";
+  click "#settings";
+  choose "#provider" "deepseek";
+  click "#save";
+  visible "#model-label" "DeepSeek · preview";
+  click "#settings";
+  choose "#provider" "responses";
+  click "#save";
+  visible "#model-label" "OpenAI Responses · preview";
+  click "#settings";
+  click "[data-action=defaults]";
+  click "#save";
+  visible "#model-label" "Server defaults";
+  hidden "#mode-label" "Plan";
+  visible "#memory" "Temporary";
+  visit_session "Scratch";
+  visible "#model-label" "Anthropic · preview";
+  visit_session "Saved chat";
+  visible "#model-label" "OpenAI · test-model";
+  hidden "#memory" "Temporary"
 
 let check_stream _unit =
   let detail = "/api/sessions/mock" in
@@ -118,5 +168,6 @@ let main =
   visible "#sessions" "No sessions yet";
   reload ();
   visible "#sessions" "No sessions yet";
+  check_settings ();
   check_stream ();
   run ()

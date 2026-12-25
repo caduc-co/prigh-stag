@@ -100,7 +100,32 @@ export const agentReview = command => attempt(() => {
 })
 
 export const agentRead = name => attempt(() => read(resolveSafe(text(name))))
-export const agentTarget = name => attempt(() => resolveSafe(text(name)))
+function newTarget(name) {
+  const leaf = path.basename(name)
+  if (!leaf || ['.', '..', '.git'].includes(leaf) || path.isAbsolute(name) || name.endsWith('/'))
+    throw Error('Expected a new workspace file')
+  return path.join(resolveSafe(path.dirname(name)), leaf)
+}
+
+export const agentTarget = (name, create) => attempt(() =>
+  create ? newTarget(text(name)) : resolveSafe(text(name)))
+
+export const agentCreate = (name, approved, data) => attempt(() => {
+  const file = newTarget(text(name))
+  if (approved && bytes(file) !== approved) throw Error('Target changed')
+  if (data.length > 1024 * 1024) throw Error('File exceeds 1 MiB')
+  const tmp = path.join(path.dirname(file), '.prigh-' + randomUUID())
+  const fd = fs.openSync(tmp, 'wx', 0o600)
+  try {
+    fs.writeFileSync(fd, Buffer.from(data, 'latin1'))
+    fs.fsyncSync(fd)
+    fs.linkSync(tmp, file)
+  } finally {
+    fs.closeSync(fd)
+    fs.unlinkSync(tmp)
+  }
+  return 'Created ' + text(name)
+})
 
 // Quote bytes reversibly, including terminal controls and Unicode direction marks.
 export const agentQuote = s => JSON.stringify(s).replace(/[^\x20-\x7e]/g,

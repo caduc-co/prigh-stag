@@ -1,0 +1,105 @@
+module J = Serialization.Json
+module L = Core.List
+module S = Core.String
+
+let field obj key = Stream.field obj key
+let get obj key = Stream.get obj key
+
+let parse raw =
+  match J.parse raw with
+  | Ok obj -> obj
+  | Error _ -> Stream.fail "Invalid Responses JSON"
+
+let items obj key =
+  match field obj key with
+  | J.Array xs -> xs
+  | _ -> Stream.fail (S.append "Missing Responses array " key)
+
+let required obj key =
+  match get obj key with
+  | "" -> Stream.fail (S.append "Missing Responses field " key)
+  | value -> J.Text value
+
+(* Chat schemas have optional arguments. Preserve that behaviour explicitly. *)
+let tool entry =
+  let fn = field entry "function" in
+  J.Object [("type", J.Text "function"); ("name", field fn "name");
+    ("description", field fn "description"); ("parameters", field fn "parameters");
+    ("strict", J.Bool false)]
+
+let input_call call =
+  let fn = field call "function" in
+  J.Object [("type", J.Text "function_call"); ("call_id", field call "id");
+    ("name", field fn "name"); ("arguments", field fn "arguments")]
+
+let input msg =
+  match get msg "role" with
+  | "tool" ->
+    [J.Object [("type", J.Text "function_call_output");
+      ("call_id", field msg "tool_call_id"); ("output", field msg "content")]]
+  | "assistant" ->
+    let text =
+      match field msg "content" with
+      | J.Text s -> [J.Object [("role", J.Text "assistant"); ("content", J.Text s)]]
+      | _ -> []
+    in
+    (match field msg "tool_calls" with
+     | J.Array calls -> L.append text (L.map input_call calls)
+     | _ -> text)
+  | _ -> [msg]
+
+let payload body =
+  let obj = parse body in
+  let system m = S.equal (get m "role") "system" in
+  match L.partition system (items obj "messages") with
+  | systems, turns ->
+    let instructions =
+      match systems with
+      | [] -> []
+      | _ -> [("instructions", J.Text (S.concat "\n" (L.map (fun m -> get m "content") systems)))]
+    in
+    let tools =
+      match field obj "tools" with
+      | J.Array xs -> [("tools", J.Array (L.map tool xs))]
+      | _ -> []
+    in
+    let fields = [("model", field obj "model"); ("stream", J.Bool false);
+      ("input", J.Array (L.concat_map input turns))] in
+    J.to_string (J.Object (L.append fields (L.append instructions tools)))
+
+let output_call item =
+  let fn = J.Object [("name", required item "name"); ("arguments", required item "arguments")] in
+  J.Object [("id", required item "call_id"); ("type", J.Text "function"); ("function", fn)]
+
+let part block =
+  match get block "type" with
+  | "output_text" -> get block "text"
+  | "refusal" -> get block "refusal"
+  | _ -> ""
+
+let response raw =
+  let obj = parse raw in
+  (* Never execute calls from a failed or partial response. *)
+  (match field obj "error", get obj "status" with
+   | J.Null, "completed" | J.Null, "" -> ()
+   | J.Null, "incomplete" ->
+     Stream.fail (S.append "Incomplete Responses output: " (get (field obj "incomplete_details") "reason"))
+   | J.Null, status -> Stream.fail (S.append "Unexpected Responses status: " status)
+   | J.Text msg, _ -> Stream.fail (S.append "Responses error: " msg)
+   | err, _ -> Stream.fail (S.append "Responses error: " (get err "message")));
+  let output = items obj "output" in
+  let blocks item =
+    match get item "type" with
+    | "message" -> items item "content"
+    | _ -> []
+  in
+  let text = S.concat "" (L.map part (L.concat_map blocks output)) in
+  let calls = L.filter (fun item -> S.equal (get item "type") "function_call") output in
+  let content = match text with "" -> J.Null | _ -> J.Text text in
+  let msg = J.Object [("role", J.Text "assistant"); ("content", content);
+    ("tool_calls", J.Array (L.map output_call calls))] in
+  J.to_string (J.Object [("choices", J.Array [J.Object [("message", msg)]])])
+
+let post url headers body receive =
+  Stream.request url headers (payload body) false (fun _ -> false) (fun _ -> ())
+    (fun raw -> receive (response raw))

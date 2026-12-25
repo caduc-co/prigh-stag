@@ -15,7 +15,7 @@ external load : (string -> string -> unit) -> unit = "loadSessions" [@@js]
 external save : string -> string -> bool = "saveSession" [@@js]
 external remove : string -> unit = "removeSession" [@@js]
 type process = {cancel : unit -> unit}
-external agent : string -> int -> (string -> unit) -> (bool -> string -> unit) -> process = "runAgent" [@@js]
+external agent : string -> string -> string -> bool -> string -> int -> (string -> unit) -> (bool -> string -> unit) -> process = "runAgent" [@@js]
 
 type running = {stop : request -> unit; partial : unit -> string}
 type turn = Idle | Running of running
@@ -32,9 +32,39 @@ let preview (_ : unit) =
   in
   {receive = receive; read = (fun (_ : unit) -> text.*)}
 
-type session = {id : string; label : string; messages : list[J.t]; turn : turn}
+type settings = {provider : string; model : string; mode : string; temporary : bool}
+let defaults temporary = {provider = ""; model = ""; mode = ""; temporary = temporary}
 
-let idle id label messages = {id = id; label = label; messages = messages; turn = Idle}
+let overrides cfg =
+  match cfg.provider, cfg.model, cfg.mode with
+  | "", "", "" -> false
+  | _ -> true
+
+let options cfg =
+  [("provider", J.Text cfg.provider); ("model", J.Text cfg.model); ("mode", J.Text cfg.mode)]
+
+let valid_model model =
+  let allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._:/" in
+  match Int.lt (S.length model) 257, S.starts_with "sk-" (S.lowercase model) with
+  | true, false -> S.for_all (fun c -> S.contains allowed c) model
+  | _ -> false
+
+let parse_settings temporary value =
+  match value with
+  | J.Object fields ->
+    let field key = L.assoc S.equal key fields in
+    (match L.length fields, field "provider", field "model", field "mode" with
+     | 3, Some (J.Text provider), Some (J.Text model), Some (J.Text mode) ->
+       (match L.mem S.equal provider [""; "openai"; "responses"; "anthropic"; "deepseek"],
+              valid_model model, L.mem S.equal mode [""; "chat"; "plan"] with
+        | true, true, true -> Some {provider = provider; model = model; mode = mode; temporary = temporary}
+        | _ -> None)
+     | _ -> None)
+  | _ -> None
+
+type session = {settings : settings; id : string; label : string; messages : list[J.t]; turn : turn}
+
+let idle id label messages cfg = {settings = cfg; id = id; label = label; messages = messages; turn = Idle}
 let busy s = match s.turn with Idle -> false | Running _ -> true
 
 let message role content =
@@ -51,15 +81,23 @@ let automatic_title s =
 let title s = match s.label with "" -> automatic_title s | name -> name
 
 let stored s =
-  match s.label with
-  | "" -> J.Array s.messages
-  | name -> J.Object [("title", J.Text name); ("messages", J.Array s.messages)]
+  let base = [("title", J.Text s.label); ("messages", J.Array s.messages)] in
+  match overrides s.settings, s.label with
+  | false, "" -> J.Array s.messages
+  | false, _ -> J.Object base
+  | true, _ -> J.Object (L.append base [("settings", J.Object (options s.settings))])
 
 let fields s = [("id", J.Text s.id); ("title", J.Text (title s))]
 let summary s = J.Object (fields s)
 let detail s =
-  let base = L.append (fields s)
+  let core = L.append (fields s)
     [("messages", J.Array s.messages); ("busy", J.Bool (busy s))] in
+  let cfg = s.settings in
+  let base =
+    match overrides cfg, cfg.temporary with
+    | false, false -> core
+    | _ -> L.append core [("settings", J.Object (L.append (options cfg) [("temporary", J.Bool cfg.temporary)]))]
+  in
   match s.turn with
   | Idle -> J.Object base
   | Running current ->
@@ -80,7 +118,12 @@ let main =
     sessions.* <- L.append [s] sessions.*
   in
   let persist r s status value =
-    match save s.id (J.to_string (stored s)) with
+    let saved =
+      match s.settings.temporary with
+      | true -> true
+      | false -> save s.id (J.to_string (stored s))
+    in
+    match saved with
     | false -> error r 500 "Could not save session"
     | true ->
       put s;
@@ -88,17 +131,26 @@ let main =
   in
   load (fun id data ->
     match J.parse data with
-    | Ok (J.Array messages) -> put (idle id "" messages)
+    | Ok (J.Array messages) -> put (idle id "" messages (defaults false))
     | Ok (J.Object fields) ->
       (match L.assoc S.equal "title" fields, L.assoc S.equal "messages" fields with
-       | Some (J.Text name), Some (J.Array messages) -> put (idle id name messages)
+       | Some (J.Text name), Some (J.Array messages) ->
+         let cfg =
+           match L.assoc S.equal "settings" fields with
+           | None -> Some (defaults false)
+           | Some value -> parse_settings false value
+         in
+         (match cfg with
+          | Some settings -> put (idle id name messages settings)
+          | None -> prerr_endline (S.append "Invalid settings " id))
        | _ -> prerr_endline (S.append "Invalid session " id))
     | _ -> prerr_endline (S.append "Invalid session " id));
   let send r s content =
     let messages = L.append s.messages [message "user" content] in
     let cancelled = Ptr.make false in
     let draft = preview () in
-    let child = agent (J.to_string (J.Array messages)) preview_limit draft.receive (fun ok output ->
+    let cfg = s.settings in
+    let child = agent cfg.provider cfg.model cfg.mode cfg.temporary (J.to_string (J.Array messages)) preview_limit draft.receive (fun ok output ->
       match cancelled.* with
       | true -> ()
       | false ->
@@ -107,7 +159,7 @@ let main =
          | false -> error r 502 "Agent failed"
          | true ->
            let history = L.append messages [message "assistant" output] in
-           let updated = idle s.id s.label history in
+           let updated = idle s.id s.label history cfg in
            persist r updated 200 (detail updated)))
     in
     let stop_turn stop_request =
@@ -117,7 +169,7 @@ let main =
       error r 409 "Turn stopped";
       json stop_request 200 (detail s)
     in
-    put {id = s.id; label = s.label; messages = messages; turn = Running {stop = stop_turn; partial = draft.read}}
+    put {settings = cfg; id = s.id; label = s.label; messages = messages; turn = Running {stop = stop_turn; partial = draft.read}}
   in
   let route r =
     let missing (_ : unit) = error r 404 "Not found" in
@@ -140,11 +192,26 @@ let main =
     | "GET", [""; "api"; "sessions"] ->
       json r 200 (J.Array (L.map summary sessions.*))
     | "POST", [""; "api"; "sessions"] ->
+      let create temporary =
+        let s = idle (new_id ()) "" [] (defaults temporary) in
+        persist r s 201 (summary s)
+      in
       (match J.parse r.body with
-       | Ok (J.Object []) ->
-         let s = idle (new_id ()) "" [] in
-         persist r s 201 (summary s)
-       | _ -> error r 400 "Expected an empty object")
+       | Ok (J.Object []) -> create false
+       | Ok (J.Object [("temporary", J.Bool true)]) -> create true
+       | _ -> error r 400 "Expected empty object or temporary true")
+    | "POST", [""; "api"; "sessions"; id; "settings"] ->
+      existing id (fun s ->
+        let parsed =
+          match J.parse r.body with
+          | Ok value -> parse_settings s.settings.temporary value
+          | _ -> None
+        in
+        match parsed with
+        | None -> error r 400 "Invalid session settings"
+        | Some cfg ->
+          let updated = idle id s.label s.messages cfg in
+          persist r updated 200 (detail updated))
     | "GET", [""; "api"; "sessions"; id] ->
       lookup id (fun s -> json r 200 (detail s))
     | "POST", [""; "api"; "sessions"; id; "rename"] ->
@@ -154,14 +221,14 @@ let main =
           (match S.strip name with
            | "" -> error r 400 "Empty title"
            | label ->
-             let updated = idle id label s.messages in
+             let updated = idle id label s.messages s.settings in
              persist r updated 200 (detail updated))
         | _ -> error r 400 "Expected string title")
     | "POST", [""; "api"; "sessions"; id; "fork"] ->
       existing id (fun s ->
         match J.parse r.body with
         | Ok (J.Object []) ->
-          let copy = idle (new_id ()) s.label s.messages in
+          let copy = idle (new_id ()) s.label s.messages s.settings in
           persist r copy 200 (detail copy)
         | _ -> error r 400 "Expected an empty object")
     | "POST", [""; "api"; "sessions"; id; "stop"] ->
@@ -172,7 +239,7 @@ let main =
         | _ -> error r 400 "Expected an empty object")
     | "DELETE", [""; "api"; "sessions"; id] ->
       existing id (fun s ->
-        remove s.id;
+        (match s.settings.temporary with true -> () | false -> remove s.id);
         drop_session s.id;
         json r 200 (J.Object []))
     | "POST", [""; "api"; "sessions"; id; "messages"] ->

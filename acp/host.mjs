@@ -1,11 +1,57 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { resolve } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync,
+  renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 
 // Stag strings represent UTF-8 bytes as Latin-1 code units.
 const bytes = s => Buffer.from(s).toString('latin1')
 const utf8 = s => Buffer.from(s, 'latin1').toString()
 const children = new Map()
+
+const root = resolve(process.env.PRIGH_HOME || resolve(homedir(), '.prigh-stag'), 'acp')
+const attempt = fn => {
+  try { return { $tag: 'Ok', _0: bytes(fn()) } }
+  catch (e) { return { $tag: 'Error', _0: bytes(e.code || 'Storage error') } }
+}
+
+export const uuid = () => randomUUID()
+export const timestamp = () => new Date().toISOString()
+export const workspacePath = cwd => attempt(() => {
+  const pinned = process.env.PRIGH_WORKSPACE
+  const path = realpathSync(utf8(cwd) || pinned || '.')
+  if (!statSync(path).isDirectory() || (pinned && path !== realpathSync(pinned)))
+    throw new Error('Invalid workspace')
+  return path
+})
+
+function directory(cwd) {
+  const dir = resolve(root, createHash('sha256').update(utf8(cwd)).digest('hex'))
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (!lstatSync(dir).isDirectory()) throw new Error('Invalid directory')
+  return dir
+}
+
+const validKey = key => /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(key)
+export const keys = cwd => attempt(() =>
+  JSON.stringify(readdirSync(directory(cwd)).filter(validKey)))
+export const readRecord = (cwd, key) => attempt(() => {
+  if (!validKey(key)) throw new Error('Invalid key')
+  const file = resolve(directory(cwd), key)
+  if (!lstatSync(file).isFile()) throw new Error('Invalid file')
+  return readFileSync(file, 'utf8')
+})
+export const writeRecord = (cwd, key, data) => attempt(() => {
+  if (!validKey(key)) throw new Error('Invalid key')
+  const file = resolve(directory(cwd), key)
+  const temp = file + '.' + randomUUID()
+  writeFileSync(temp, utf8(data), { flag: 'wx', mode: 0o600 })
+  try { renameSync(temp, file) }
+  finally { rmSync(temp, { force: true }) }
+  return ''
+})
 
 export function listen(receive) {
   createInterface({ input: process.stdin, crlfDelay: Infinity })
@@ -23,7 +69,7 @@ export function cancel(key) {
 }
 
 export function run(key, cwd, history, done) {
-  const workspace = resolve(process.env.PRIGH_WORKSPACE || utf8(cwd) || process.cwd())
+  const workspace = utf8(cwd)
   let child
   const fail = message => done({ $tag: 'Error', _0: bytes(message) })
   try {

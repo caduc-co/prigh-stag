@@ -7,7 +7,8 @@ external extension : string -> string -> string -> string -> result[string, stri
 external env : string -> string = "agentEnv" [@@js]
 external review : string -> result[string, string] = "agentReview" [@@js]
 external read : string -> result[string, string] = "agentRead" [@@js]
-external target : string -> result[string, string] = "agentTarget" [@@js]
+external create : string -> string -> string -> result[string, string] = "agentCreate" [@@js]
+external target : string -> bool -> result[string, string] = "agentTarget" [@@js]
 external quote : string -> string = "agentQuote" [@@js]
 external prompt : string -> result[string, string] = "agentPrompt" [@@js]
 external write : string -> string -> string -> string -> result[string, string] = "agentWrite" [@@js]
@@ -59,7 +60,7 @@ let editing =
 let approve path before old fresh rest =
   match mode, env "PRIGH_INTERACTIVE" with
   | "ask", "1" ->
-    (match target path with
+    (match target path (S.is_empty old) with
      | Error e -> Error e
      | Ok file ->
        let pos = S.length before in
@@ -74,7 +75,7 @@ let approve path before old fresh rest =
          | false -> S.prefix rest 80
        in
        let preview = S.concat "" [
-         "\nEdit "; quote file; " at byte offset "; Int.to_string pos;
+         (match old with "" -> "\nCreate " | _ -> "\nEdit "); quote file; " at byte offset "; Int.to_string pos;
          "\nUTF-8 bytes (escaped), up to 80 bytes of context on each side";
          "\n  Before: "; quote left;
          "\n- Remove: "; quote old;
@@ -141,6 +142,14 @@ let tool name args =
      | "" -> Error "Missing query"
      | q -> search (fallback path ".") q)
   | "read" -> read path
+  | "write" ->
+    (match editing, field args "content" with
+     | false, _ -> Error "Writing disabled"
+     | true, J.Text data ->
+       (match approve path "" "" data "" with
+        | Error e -> Error e
+        | Ok file -> create path file data)
+     | _ -> Error "Missing file content")
   | "subagent" | "mcp_call" | "mcp_list" -> invoke name args
   | "diff" | "status" -> review name
   | "edit" ->
@@ -176,7 +185,7 @@ let command prompt name arg =
     | Error e -> fail e
   in
   match name with
-  | "diff" | "status" | "list" | "read" | "search" | "edit" ->
+  | "diff" | "status" | "list" | "read" | "search" | "edit" | "write" ->
     (match S.starts_with "{" arg with
      | true -> run (parse arg)
      | false ->
@@ -229,7 +238,9 @@ let schemas anthropic =
   | false -> J.Array available
   | true ->
     let keys = ["path"; "old"; "new"] in
-    J.Array (L.append available [schema "edit" "Replace unique old text with new text" keys keys])
+    J.Array (L.append available [
+      schema "write" "Create a new UTF-8 file in an existing workspace directory without overwriting" ["path"; "content"] ["path"; "content"];
+      schema "edit" "Replace unique old text with new text" keys keys])
 
 let result_text name args =
   match tool name args with
@@ -268,7 +279,45 @@ let endpoint base suffix =
     | true -> S.append base suffix
     | false -> S.concat "" [base; "/v1"; suffix]
 
-let online input_history =
+external memory_context : unit -> string = "memoryContext" [@@js]
+external summarise : string -> string = "summariseHistory" [@@js]
+
+(* Only shrink the request. Persistent transcripts stay available for export. *)
+let compact history =
+  match Core.Int.of_string (env "PRIGH_COMPACT_BYTES") with
+  | None -> history
+  | Some limit ->
+    match Int.gt limit 0 with
+    | false -> history
+    | true ->
+      let bytes = S.length (J.to_string (J.Array history)) in
+      match L.partition (fun m -> S.equal (get m "role") "system") history with
+      | systems, turns ->
+        let count = Int.sub (L.length turns) 5 in
+        match Int.gt bytes limit, Int.gt count 1 with
+        | true, true ->
+          let older = L.take count turns in
+          let instruction = message "user" (J.Text
+            "Write a short continuation summary. Preserve goals, constraints, file paths, decisions, completed work and outstanding tasks. Return only the summary.") in
+          let input = J.to_string (J.Array (L.append older [instruction])) in
+          let summary = S.strip (summarise input) in
+          (match summary, Int.lt (S.length summary) (S.length input) with
+           | "", _ | _, false -> history
+           | _, true ->
+             let context = [message "user" (J.Text "Summarise the previous conversation.");
+               message "assistant" (J.Text summary)] in
+             L.append systems (L.append context (L.drop count turns)))
+        | _ -> history
+
+let online original =
+  let shortened = compact original in
+  let input_history =
+    match S.strip (memory_context ()) with
+    | "" -> shortened
+    | notes ->
+      let msg = message "system" (J.Text (S.append "User memory notes:\n" notes)) in
+      L.append [msg] shortened
+  in
   let history =
     match mode with
     | "chat" -> input_history
@@ -282,9 +331,9 @@ let online input_history =
   let provider = S.lowercase (env "PRIGH_PROVIDER") in
   let deepseek = S.equal provider "deepseek" in
   let anthropic =
-    match S.lowercase (env "PRIGH_PROVIDER") with
+    match provider with
     | "anthropic" -> true
-    | "" | "openai" | "openai-compatible" | "deepseek" -> false
+    | "" | "openai" | "openai-compatible" | "deepseek" | "responses" -> false
     | _ -> fail "Unknown PRIGH_PROVIDER"
   in
   let choose a b =
@@ -299,7 +348,9 @@ let online input_history =
   let key = env key_name in
   let base = env (choose "ANTHROPIC_BASE_URL" (compatible "OPENAI_BASE_URL" "DEEPSEEK_BASE_URL")) in
   let url = endpoint (fallback base (choose "https://api.anthropic.com" (compatible "https://api.openai.com" "https://api.deepseek.com")))
-    (choose "/messages" "/chat/completions") in
+    (match provider with
+     | "responses" -> "/responses"
+     | _ -> choose "/messages" "/chat/completions") in
   let auth =
     match key, base, anthropic with
     | "", "", _ | "", _, true -> fail (S.append "Missing " key_name)
@@ -354,7 +405,9 @@ let online input_history =
           | J.Null | J.Array [] -> answer (get assistant "content")
           | v -> continue assistant (array v)
     in
-    Stream.post url headers body receive
+    match provider with
+    | "responses" -> Responses.post url headers body receive
+    | _ -> Stream.post url headers body receive
   in
   let conversation = L.filter (fun m -> Bool.not (system m)) history in
   loop (choose conversation history) (match mode with | "chat" -> 0 | _ -> 12)

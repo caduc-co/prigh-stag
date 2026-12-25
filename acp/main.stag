@@ -1,5 +1,13 @@
 module J = Serialization.Json
 module Map = Core.Map
+module L = Core.List
+
+external uuid : unit -> string = "uuid" [@@js]
+external timestamp : unit -> string = "timestamp" [@@js]
+external workspace_path : string -> result[string, string] = "workspacePath" [@@js]
+external keys : string -> result[string, string] = "keys" [@@js]
+external read_record : string -> string -> result[string, string] = "readRecord" [@@js]
+external write_record : string -> string -> string -> result[string, string] = "writeRecord" [@@js]
 
 external listen : (string -> unit) -> unit = "listen" [@@js]
 external send : string -> unit = "send" [@@js]
@@ -31,22 +39,93 @@ let error id code message =
 let stop id reason = reply id [("stopReason", J.Text reason)]
 let message role content = J.Object [("role", J.Text role); ("content", J.Text content)]
 
-let update key text =
+let update key kind text =
   let content = J.Object [("type", J.Text "text"); ("text", J.Text text)] in
-  let chunk = J.Object [("sessionUpdate", J.Text "agent_message_chunk"); ("content", content)] in
+  let chunk = J.Object [("sessionUpdate", J.Text kind); ("content", content)] in
   emit [("method", J.Text "session/update");
         ("params", J.Object [("sessionId", J.Text key); ("update", chunk)])]
 
 type session = {cwd : string; history : list[J.t]; active : option[J.t]}
 let sessions = Ptr.make Map.empty
-let counter = Ptr.make 0
 let save key (s : session) = sessions.* <- Map.add String.compare sessions.* key s
 
+let persist key s =
+  let record = J.Object [("cwd", J.Text s.cwd); ("updatedAt", J.Text (timestamp ()));
+                         ("history", J.Array (L.rev s.history))] in
+  write_record s.cwd key (J.to_string record)
+
 let create id cwd =
-  counter.* <- Int.add counter.* 1;
-  let key = Int.to_string counter.* in
-  save key {cwd = cwd; history = []; active = None};
-  reply id [("sessionId", J.Text key)]
+  let key = uuid () in
+  let s = {cwd = cwd; history = []; active = None} in
+  match persist key s with
+  | Error reason -> error id "-32603" reason
+  | Ok _ ->
+    save key s;
+    reply id [("sessionId", J.Text key)]
+
+let decode msg =
+  match field "role" msg, field "content" msg with
+  | Some (J.Text "user"), Some (J.Text text) -> Some ("user_message_chunk", text)
+  | Some (J.Text "assistant"), Some (J.Text text) -> Some ("agent_message_chunk", text)
+  | _ -> None
+
+let read_session cwd key =
+  match read_record cwd key with
+  | Error _ -> None
+  | Ok raw ->
+    match J.parse raw with
+    | Error _ -> None
+    | Ok record ->
+      match field "cwd" record, field "updatedAt" record, field "history" record with
+      | Some (J.Text path), Some (J.Text time), Some (J.Array history) ->
+        (match String.equal cwd path, L.for_all (fun m -> Core.Option.is_some (decode m)) history with
+         | true, true -> Some (time, history)
+         | _ -> None)
+      | _ -> None
+
+let list_sessions id cwd =
+  let summary entry =
+    match entry with
+    | J.Text key ->
+      (match read_session cwd key with
+       | None -> None
+       | Some (time, history) ->
+         let title =
+           match L.find_map decode history with
+           | None -> "New session"
+           | Some (_, text) -> L.hd_exn (Core.String.split_on_char '\n' text)
+         in
+         Some (time, J.Object [("sessionId", J.Text key); ("cwd", J.Text cwd);
+                               ("title", J.Text title); ("updatedAt", J.Text time)]))
+    | _ -> None
+  in
+  match keys cwd with
+  | Error reason -> error id "-32603" reason
+  | Ok raw ->
+    match J.parse raw with
+    | Ok (J.Array entries) ->
+      let newest x y = match x, y with | (a, _), (b, _) -> String.compare b a in
+      let sorted = L.sort newest (L.filter_map summary entries) in
+      reply id [("sessions", J.Array (L.map (fun pair -> match pair with | (_, info) -> info) sorted))]
+    | _ -> error id "-32603" "Cannot list sessions"
+
+let load id cwd key =
+  let restore (_ : unit) =
+    match read_session cwd key with
+    | None -> error id "-32602" "Invalid session"
+    | Some (_, history) ->
+      let replay pair = match pair with | (kind, text) -> update key kind text in
+      save key {cwd = cwd; history = L.rev history; active = None};
+      L.iter replay (L.filter_map decode history);
+      reply id []
+  in
+  match Map.find String.compare sessions.* key with
+  | None -> restore ()
+  | Some s ->
+    match String.equal cwd s.cwd, s.active with
+    | false, _ -> error id "-32602" "Invalid session"
+    | true, Some _ -> error id "-32000" "Session busy"
+    | true, None -> restore ()
 
 let prompt id key s blocks =
   let text block =
@@ -67,9 +146,15 @@ let prompt id key s blocks =
            save key s;
            error id "-32603" reason
          | Ok answer ->
-           save key {cwd = s.cwd; history = cons (message "assistant" answer) history; active = None};
-           update key answer;
-           stop id "end_turn")
+           let next = {cwd = s.cwd; history = cons (message "assistant" answer) history; active = None} in
+           match persist key next with
+           | Error reason ->
+             save key s;
+             error id "-32603" reason
+           | Ok _ ->
+             save key next;
+             update key "agent_message_chunk" answer;
+             stop id "end_turn")
 
 let with_session params action missing =
   match field "sessionId" params with
@@ -93,13 +178,24 @@ let request id method_name params =
   | "initialize" ->
     reply id [("protocolVersion", J.Number "1");
               ("agentInfo", J.Object [("name", J.Text "prigh"); ("version", J.Text "0.1.0")]);
-              ("agentCapabilities", J.Object [("loadSession", J.Bool false)]);
+              ("agentCapabilities", J.Object [("loadSession", J.Bool true);
+                ("sessionCapabilities", J.Object [("list", J.Object [])])]);
               ("authMethods", J.Array [])]
   | "authenticate" | "ping" -> reply id []
-  | "session/new" ->
+  | "session/new" | "session/list" | "session/load" ->
+    let select path =
+      match workspace_path path with
+      | Error _ -> invalid ()
+      | Ok cwd ->
+        match method_name, field "sessionId" params with
+        | "session/new", _ -> create id cwd
+        | "session/list", _ -> list_sessions id cwd
+        | "session/load", Some (J.Text key) -> load id cwd key
+        | _ -> invalid ()
+    in
     (match field "cwd" params with
-     | Some (J.Text cwd) -> create id cwd
-     | None -> create id ""
+     | Some (J.Text cwd) -> select cwd
+     | None | Some J.Null -> select ""
      | _ -> invalid ())
   | "session/prompt" ->
     (match field "prompt" params with

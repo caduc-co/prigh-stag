@@ -54,15 +54,36 @@ function readLines(pipe, limit, receive) {
   })
 }
 
-export function runAgent(input, limit, receive, done) {
+const active = new Set()
+const groups = process.platform !== 'win32'
+
+export function runAgent(provider, model, mode, temporary, input, limit, receive, done) {
   const cwd = resolve(process.env.PRIGH_WORKSPACE || process.cwd())
   const stream = process.env.PRIGH_STREAM !== '0'
+  const env = { ...process.env, PRIGH_WORKSPACE: cwd, PRIGH_STREAM: stream ? '1' : '0' }
+  if (provider) env.PRIGH_PROVIDER = provider
+  if (model) env.PRIGH_MODEL = model
+  if (mode && env.PRIGH_MODE !== 'chat') env.PRIGH_MODE = mode
+  if (temporary) env.PRIGH_MEMORY = '0'
   const child = spawn(process.execPath, [join(dist, 'agent.mjs')], {
-    cwd, env: { ...process.env, PRIGH_WORKSPACE: cwd, PRIGH_STREAM: stream ? '1' : '0' },
+    cwd, env, detached: groups,
     stdio: ['pipe', 'pipe', 'ignore', stream ? 'pipe' : 'ignore']
   })
   let failed = false
-  const cancel = () => { failed = true; child.kill('SIGKILL') }
+  // Each POSIX turn owns a process group, including delegate and MCP children.
+  // Retire it at exit, before inherited pipes can delay the close event.
+  const terminate = () => {
+    if (!active.delete(terminate)) return
+    try {
+      if (groups) process.kill(-child.pid, 'SIGKILL')
+      else child.kill('SIGKILL')
+    } catch (error) {
+      if (error.code !== 'ESRCH') console.error(error)
+    }
+  }
+  if (child.pid > 1) active.add(terminate)
+  child.once('exit', terminate)
+  const cancel = () => { failed = true; terminate() }
   child.on('error', () => { failed = true })
   child.stdout.on('error', cancel)
   child.stdin.on('error', cancel)
@@ -84,6 +105,12 @@ export function runAgent(input, limit, receive, done) {
 }
 
 export function serve(handle) {
+  process.on('exit', () => {
+    for (const terminate of active) terminate()
+  })
+  process.once('SIGINT', () => process.exit(130))
+  process.once('SIGTERM', () => process.exit(143))
+  process.once('SIGHUP', () => process.exit(129))
   const server = createServer(async (req, res) => {
     const reply = (status, mime, data) => {
       res.writeHead(Number(status), {

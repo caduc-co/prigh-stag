@@ -38,12 +38,46 @@ Use `/bg COMMAND` to run a Bash command in the workspace, `/jobs` to list jobs, 
 
 ## Providers and tools
 
-Set OPENAI_API_KEY for OpenAI, or PRIGH_PROVIDER=anthropic and ANTHROPIC_API_KEY for Anthropic. PRIGH_PROVIDER selects `openai` or `anthropic`. PRIGH_MODEL overrides the model. OPENAI_BASE_URL and ANTHROPIC_BASE_URL accept API roots including the version segment. Use `-faux` for offline testing. Try `list`, `read README.md`, `search example`, `diff` or `status` in faux mode. Git tools require the workspace to be the root of a repository.
+Set OPENAI_API_KEY for OpenAI, or PRIGH_PROVIDER=anthropic and ANTHROPIC_API_KEY for Anthropic. PRIGH_PROVIDER selects `openai`, `responses` (OpenAI Responses), `anthropic` or `deepseek` (DEEPSEEK_API_KEY and optional DEEPSEEK_BASE_URL). PRIGH_MODEL overrides the model. OPENAI_BASE_URL and ANTHROPIC_BASE_URL accept API roots including the version segment. Use `-faux` for offline testing. Try `list`, `read README.md`, `search example`, `diff` or `status` in faux mode. Git tools require the workspace to be the root of a repository.
 
-The workspace defaults to the calling directory. Use `-cwd DIR` to select another. Read access can send file contents to the chosen provider. Choose a trusted workspace without secrets. PRIGH_MODE selects `plan` (read-only, default), `chat` (no workspace tools), `ask` (prompt on the controlling terminal before each edit) or `auto-edit` (replace a unique string in an existing file without confirmation). Use `PRIGH_MODE=ask ./prigh` in an interactive standalone terminal. In other clients and one-shot requests, ask mode denies edits. PRIGH_ALLOW_EDIT=1 selects auto-edit when PRIGH_MODE is unset. Except in chat mode, online requests include the workspace’s root AGENTS.md if readable. Only enable edits in a trusted checkout. The file checks do not isolate the agent from concurrent filesystem changes.
+The workspace defaults to the calling directory. Use `-cwd DIR` to select another. Read access can send file contents to the chosen provider. Choose a trusted workspace without secrets. PRIGH_MODE selects `plan` (read-only, default), `chat` (no workspace tools), `ask` (prompt on the controlling terminal before each edit) or `auto-edit` (create a file or replace a unique string without confirmation). Use `PRIGH_MODE=ask ./prigh` in an interactive standalone terminal. In other clients and one-shot requests, ask mode denies edits. PRIGH_ALLOW_EDIT=1 selects auto-edit when PRIGH_MODE is unset. Except in chat mode, online requests include the workspace’s root AGENTS.md if readable. Only enable edits in a trusted checkout. The file checks do not isolate the agent from concurrent filesystem changes.
+
+## Live replies and desktop
+
+Web and interactive terminal sessions display partial text as it arrives for OpenAI Chat and Anthropic streams. Use PRIGH_STREAM=0 to request complete replies. Responses uses a non-streaming request. The browser polls the loopback service during generation. Only finished replies enter saved history.
+
+Run `./prigh desktop` with Chromium on PATH or set PRIGH_BROWSER to a Chromium executable. It starts a loopback service on a free port and opens an app window with a temporary browser profile. Regular conversations persist in the same location as web sessions. A temporary chat stays in server memory until the service exits and skips memory notes.
+
+## Skills, notes and context
+
+Use `/skills` or `/skill:NAME arguments` in a workspace-enabled online conversation. The loader checks `.prigh/skills`, `.claude/skills` and `.agents/skills` in that order under the working directory. It supports single-line frontmatter values for name, description and disable-model-invocation. Discovery is bounded to 128 directories and four levels below each skills root.
+
+```sh
+./prigh memory set style 'Use Australian English'
+./prigh memory list
+./prigh memory on
+./prigh memory off
+./prigh memory forget style
+```
+
+Memory starts disabled. When enabled, saved notes under PRIGH_HOME travel to the selected provider with online prompts, including across workspaces. Set PRIGH_MEMORY=0 to suppress them for one launch. Delegated tasks skip notes.
+
+Set PRIGH_COMPACT_BYTES to a positive byte threshold for automatic context summaries. Above that threshold, a separate tool-free provider call summarises older messages when at least seven are available. The five most recent messages and system context are retained. The full transcript remains available, so later turns may summarise it again and incur additional charges.
+
+## Delegation and MCP
+
+```sh
+printf '%s\\n' '{"tasks":["Check the tests","Review the README"]}' | ./prigh delegate
+./prigh mcp list
+printf '%s\\n' '{"query":"example"}' | ./prigh mcp call local search
+```
+
+The delegate command runs up to six read-only tasks concurrently and returns replies in input order. Set PRIGH_DELEGATE=1 to let the model request individual read-only subagents. Each starts with a new conversation and cannot delegate again. Provider usage is billed separately for each task.
+
+Set PRIGH_MCP_CONFIG to the absolute path of a trusted JSON file containing `{"mcpServers":{"local":{"command":"/absolute/path/to/server","args":[],"env":{}}}}`. Each command starts a fresh stdio server. It receives PATH and explicitly configured environment variables. Model calls require both PRIGH_ALLOW_MCP=1 and PRIGH_MODE=auto-edit. MCP servers can run arbitrary programs with your account permissions.
 
 ## Verification and scope
 
 Run `make test` for offline tests, then `bash browser-tests/run.sh` with Nix for the Chromium smoke test.
 
-This port does not yet reproduce the full Prigh application. Missing areas include the desktop shell, full TUI, OAuth, streaming, model-initiated shell jobs, remote tool hosts, subagents, MCP, multi-user access, saved approval rules, automatic compaction and Git hosting integrations.
+This port does not yet reproduce the full Prigh application. See [the parity checklist](PARITY.md) for remaining work, including full TUI behaviour, OAuth, model-initiated shell jobs, remote tool hosts, multi-user access, saved approval rules and Git hosting integrations.

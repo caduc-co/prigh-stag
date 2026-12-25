@@ -25,12 +25,16 @@ test('ACP stdio and agent subprocess contract', { timeout: 15000 }, async t => {
       default: process.stdout.write(JSON.stringify(history))
     }
   `)
-  const child = spawn(process.execPath, [join(cwd, 'acp.mjs')], {
-    env: { ...process.env, PRIGH_FAUX: '1', PRIGH_WORKSPACE: '' },
-    stdio: ['pipe', 'pipe', 'inherit']
-  })
+  let child, lines
+  function start(workspace = '') {
+    child = spawn(process.execPath, [join(cwd, 'acp.mjs')], {
+      env: { ...process.env, PRIGH_FAUX: '1', PRIGH_HOME: cwd, PRIGH_WORKSPACE: workspace },
+      stdio: ['pipe', 'pipe', 'inherit']
+    })
+    lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  }
+  start()
   t.after(() => child.kill())
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   const send = (id, method, params = {}) =>
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
   async function read(id) {
@@ -42,7 +46,10 @@ test('ACP stdio and agent subprocess contract', { timeout: 15000 }, async t => {
   child.stdin.write('{\n')
   assert.equal((await read(null)).error.code, -32700)
   send(0, 'initialize', { protocolVersion: 1, clientCapabilities: {} })
-  assert.equal((await read(0)).result.protocolVersion, 1)
+  const init = (await read(0)).result
+  assert.equal(init.protocolVersion, 1)
+  assert.equal(init.agentCapabilities.loadSession, true)
+  assert.deepEqual(init.agentCapabilities.sessionCapabilities.list, {})
   send(1, 'session/new', { cwd, mcpServers: [] })
   const { sessionId } = (await read(1)).result
   assert.equal(typeof sessionId, 'string')
@@ -70,11 +77,60 @@ test('ACP stdio and agent subprocess contract', { timeout: 15000 }, async t => {
   prompt(5, 'fail')
   assert.equal((await read(5)).error.code, -32603)
   prompt(6, 'next')
-  await turn(6, [first, answer, { role: 'user', content: 'next' }])
+  const history = [first, answer, { role: 'user', content: 'next' }]
+  history.push(await turn(6, history))
   send(7, 'session/prompt', { sessionId: 'missing', prompt: [] })
   assert.equal((await read(7)).error.code, -32602)
   send(8, 'unknown')
   assert.equal((await read(8)).error.code, -32601)
+  child.stdin.end()
+  assert.deepEqual(await once(child, 'close'), [0, null])
+
+  start()
+  send(9, 'session/list', { cwd: tmpdir() })
+  assert.deepEqual((await read(9)).result.sessions, [])
+  send(10, 'session/load', { cwd: tmpdir(), sessionId })
+  assert.equal((await read(10)).error.code, -32602)
+  send(11, 'session/list', { cwd })
+  const listed = (await read(11)).result.sessions
+  assert.equal(listed.length, 1)
+  assert.equal(listed[0].sessionId, sessionId)
+  assert.equal(listed[0].title, 'hello')
+  assert.equal(listed[0].cwd, cwd)
+  assert.ok(Date.parse(listed[0].updatedAt))
+  send(12, 'session/load', { cwd, sessionId })
+  for (const { role, content } of history) {
+    const event = await read()
+    assert.equal(event.method, 'session/update')
+    assert.deepEqual(event.params, { sessionId, update: {
+      sessionUpdate: role === 'user' ? 'user_message_chunk' : 'agent_message_chunk',
+      content: { type: 'text', text: content }
+    } })
+  }
+  assert.deepEqual((await read(12)).result, {})
+  prompt(13, 'wait')
+  send('wrong', 'session/load', { cwd: tmpdir(), sessionId })
+  assert.equal((await read('wrong')).error.code, -32602)
+  send(14, 'session/load', { cwd, sessionId })
+  assert.equal((await read(14)).error.code, -32000)
+  send(15, 'session/cancel', { sessionId })
+  assert.equal((await read(13)).result.stopReason, 'cancelled')
+  assert.deepEqual((await read(15)).result, {})
+  prompt(16, 'continued')
+  await turn(16, [...history, { role: 'user', content: 'continued' }])
+  child.stdin.end()
+  assert.deepEqual(await once(child, 'close'), [0, null])
+
+  start(tmpdir())
+  send('empty', 'session/new')
+  const empty = (await read('empty')).result
+  assert.notEqual(empty.sessionId, sessionId)
+  send('default', 'session/list')
+  assert.deepEqual((await read('default')).result.sessions.map(s => s.sessionId), [empty.sessionId])
+  send(17, 'session/list', { cwd })
+  assert.equal((await read(17)).error.code, -32602)
+  send(18, 'session/load', { cwd, sessionId })
+  assert.equal((await read(18)).error.code, -32602)
   child.stdin.end()
   assert.deepEqual(await once(child, 'close'), [0, null])
 })

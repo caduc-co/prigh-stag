@@ -1,5 +1,10 @@
 module J = Serialization.Json
 module L = Core.List
+module S = Core.String
+
+external streaming : unit -> bool = "streaming" [@@js]
+external stream_agent : string -> (string -> unit) -> (string -> unit) -> unit = "streamAgent" [@@js]
+external write_delta : string -> unit = "writeDelta" [@@js]
 
 external run_agent : string -> bool -> string = "runAgent" [@@js]
 external display : string -> unit = "displayReply" [@@js]
@@ -8,14 +13,37 @@ external review : string -> unit = "review" [@@js]
 let message role content =
   J.Object [("role", J.Text role); ("content", J.Text content)]
 
-let send history line =
-  let pending = L.append [message "user" line] history in
-  let reply = run_agent (J.to_string (J.Array (L.rev pending))) false in
-  match reply with
-  | "" -> None
+(* Tool rounds can preview text before the final answer. Only stdout
+   belongs in history. Print any missing tail when previews stop early. *)
+let finish shown reply =
+  match shown with
+  | "" -> (match reply with "" -> () | _ -> display reply)
   | _ ->
-    display reply;
-    Some (L.append [message "assistant" reply] pending)
+    match S.ends_with reply shown, S.starts_with shown reply with
+    | true, _ -> display ""
+    | _, true -> display (S.drop_prefix reply (S.length shown))
+    | _ -> display ""; display reply
+
+let send history line resume =
+  let pending = L.append [message "user" line] history in
+  let input = J.to_string (J.Array (L.rev pending)) in
+  let parts = Ptr.make [] in
+  let receive record =
+    match J.parse record with
+    | Ok (J.Object [("delta", J.Text delta)]) ->
+      parts.* <- L.append [delta] parts.*;
+      write_delta delta
+    | _ -> ()
+  in
+  let complete reply =
+    finish (S.concat "" (L.rev parts.*)) reply;
+    match reply with
+    | "" -> resume None
+    | _ -> resume (Some (L.append [message "assistant" reply] pending))
+  in
+  match streaming () with
+  | true -> stream_agent input receive complete
+  | false -> complete (run_agent input false)
 
 let compact history =
   match history with
@@ -46,11 +74,11 @@ let prompt history =
     match Jobs.handle line with
     | true -> prompt history
     | false ->
-      match send history line with
+      send history line (fun result -> match result with
       | Some next -> prompt next
       | None ->
         prerr_endline "Turn failed. Previous history retained.";
-        prompt history
+        prompt history)
 
 let _ =
   match argv () with
@@ -61,6 +89,6 @@ let _ =
   | ["--session"] -> prerr_endline "Expected session ID or new"; exit 1
   | Cons * ("--session", Cons * (id, args)) -> Web_client.connect id args
   | args ->
-    match send [] (Core.String.concat " " args) with
+    send [] (Core.String.concat " " args) (fun result -> match result with
     | Some _ -> ()
-    | None -> exit 1
+    | None -> exit 1)

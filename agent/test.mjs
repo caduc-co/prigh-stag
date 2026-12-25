@@ -153,6 +153,13 @@ try {
   assert.equal(await run('read file', {PRIGH_MODE:'chat'}), 'Faux: read file')
   await run('edit file old new', {PRIGH_MODE:'plan', PRIGH_ALLOW_EDIT:'1'}, true)
   const edit = {PRIGH_ALLOW_EDIT:'1'}
+  const create = path => 'write ' + JSON.stringify({path,content:'created λ'})
+  await run(create('fresh'), {}, true)
+  await run(create('fresh'), edit)
+  assert.equal(fs.readFileSync(dir + '/fresh','utf8'), 'created λ')
+  for (const name of ['file','../escape','.git/HEAD','escape/new','fresh'])
+    await run(create(name), edit, true)
+  assert.equal(fs.readFileSync(dir + '/file','utf8'), 'old 🌏')
   for (const cmd of ['read .git/config', 'read ../agent.mjs', 'read /etc/passwd', 'read escape/agent.mjs', 'edit multiple aa b'])
     await run(cmd, edit, true)
   await run('edit file old new', {}, true)
