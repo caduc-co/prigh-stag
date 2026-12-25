@@ -45,6 +45,7 @@ export function runAgent(input, done) {
   })
   child.stdin.on('error', () => child.kill())
   child.stdin.end(bytes(input + '\n'))
+  return { cancel: () => { child.kill('SIGKILL') } }
 }
 
 export function serve(handle) {

@@ -11,6 +11,9 @@ external disable : string -> bool -> unit = "disable" [@@js]
 external hide : string -> bool -> unit = "hide" [@@js]
 external toggle : string -> bool -> unit = "toggle" [@@js]
 external confirm : string -> bool = "confirmDelete" [@@js]
+external ask_title : string -> string = "askTitle" [@@js]
+external session_param : unit -> string = "sessionParam" [@@js]
+external set_session : string -> unit = "setSession" [@@js]
 external input : unit -> string = "input" [@@js]
 external fill : string -> unit = "fill" [@@js]
 external focus : unit -> unit = "focusInput" [@@js]
@@ -18,7 +21,10 @@ external bind : (string -> string -> unit) -> (string -> bool -> bool -> bool ->
 
 let api = "/api/sessions"
 let path id = M.join [api; "/"; encode id]
-let selected = Ptr.make ""
+let selected = Ptr.make (session_param ())
+let query = Ptr.make ""
+let cached = Ptr.make J.Null
+let select id = selected.* <- id; set_session id
 let title = Ptr.make "New session"
 let pending = Ptr.make false
 let busy = Ptr.make false
@@ -46,12 +52,19 @@ let message role content =
   | _ -> M.join ["<article class=\"assistant\"><strong class=\"author\">Prigh</strong>";
                  M.render content; "</article>"]
 
+let loading (_ : unit) =
+  match selected.*, last.* with "", _ -> false | _, "" -> true | _ -> false
+
 let controls (_ : unit) =
   let locked = match pending.*, busy.* with false, false -> false | _ -> true in
   hide "busy" (match locked with true -> false | false -> true);
-  disable "delete" (match selected.* with "" -> true | _ -> locked);
+  let unavailable = match selected.*, last.* with "", _ -> true | _, "" -> true | _ -> locked in
+  disable "delete" unavailable;
+  disable "rename" unavailable;
+  disable "fork" unavailable;
+  hide "stop" (match busy.* with true -> false | false -> true);
   disable "new" pending.*;
-  disable "send" (match S.strip (input ()) with "" -> true | _ -> locked)
+  disable "send" (match S.strip (input ()) with "" -> true | _ -> (match loading () with true -> true | false -> locked))
 
 let invalidate (_ : unit) =
   revision.* <- Int.succ revision.*;
@@ -84,7 +97,16 @@ let sessions xs =
     M.join ["<button data-action=\"open\" aria-current=\""; current;
             "\" data-value=\""; M.escape id; "\">"; M.escape (name obj); "</button>"]
   in
-  let content = match xs with [] -> "<p>No sessions yet</p>" | _ -> M.join (L.map row xs) in
+  let matches obj =
+    match S.split_on_string query.* (S.lowercase (name obj)) with
+    | [_] -> false
+    | _ -> true
+  in
+  let content =
+    match query.* with
+    | "" -> (match xs with [] -> "<p>No sessions yet</p>" | _ -> M.join (L.map row xs))
+    | _ -> (match L.filter matches xs with [] -> "<p>No matching sessions</p>" | ys -> M.join (L.map row ys))
+  in
   match S.equal content list_html.* with
   | true -> ()
   | false -> list_html.* <- content; html "sessions" content false
@@ -106,7 +128,7 @@ let display raw obj =
 
 let reset id =
   invalidate ();
-  selected.* <- id;
+  select id;
   last.* <- "";
   history.* <- "";
   busy.* <- false;
@@ -129,12 +151,13 @@ let poll (_ : unit) =
     call "GET" api "" (fun _ data ->
       match data with
       | J.Array xs ->
-        (match selected.*, xs with
-         | "", Cons *(obj, _) -> selected.* <- get "id" obj
-         | _ ->
-           (match L.find (fun obj -> S.equal (get "id" obj) selected.*) xs with
-            | None -> (match selected.* with "" -> () | _ -> reset "")
-            | Some _ -> ()));
+        cached.* <- data;
+        (match L.find (fun obj -> S.equal (get "id" obj) selected.*) xs with
+         | Some _ -> ()
+         | None ->
+           (match xs with
+            | Cons *(obj, _) -> reset (get "id" obj)
+            | [] -> (match selected.* with "" -> () | _ -> reset "")));
         sessions xs;
         (match selected.* with
          | "" -> complete ()
@@ -162,12 +185,13 @@ let create next failure =
     | id -> reset id; next id) failure
 
 let send (_ : unit) =
-  match pending.*, busy.*, S.strip (input ()) with
-  | false, false, "" -> ()
-  | false, false, content ->
+  match pending.*, busy.*, loading (), S.strip (input ()) with
+  | false, false, false, "" -> ()
+  | false, false, false, content ->
     start ();
     fill "";
     let restore reason =
+      busy.* <- false;
       fill (match input () with "" -> content | draft -> M.join [content; "\n"; draft]);
       html "messages" history.* false;
       hide "welcome" (match history.* with "" -> false | _ -> true);
@@ -175,6 +199,8 @@ let send (_ : unit) =
     in
     let post id =
       let body = J.to_string (J.Object [("content", J.Text content)]) in
+      busy.* <- true;
+      controls ();
       hide "welcome" true;
       html "messages" (M.join [history.*; message "user" content]) true;
       call "POST" (S.append (path id) "/messages") body
@@ -184,6 +210,19 @@ let send (_ : unit) =
     (match selected.* with "" -> create post restore | id -> post id)
   | _ -> ()
 
+let update kind body =
+  let url = M.join [path selected.*; "/"; kind] in
+  (* Invalidate the original send before stop can trigger its 409 callback. *)
+  start ();
+  busy.* <- false;
+  last.* <- "";
+  controls ();
+  call "POST" url body (fun raw obj ->
+    (match kind with "fork" -> reset (get "id" obj) | _ -> ());
+    display raw obj;
+    finish ();
+    focus ()) failed
+
 let menu state = drawer.* <- state; toggle "drawer" state
 let action kind value =
   match kind, pending.* with
@@ -191,8 +230,18 @@ let action kind value =
   | "close", _ -> menu false
   | "input", _ -> controls ()
   | "prompt", _ -> fill value; controls (); focus ()
+  | "filter", _ ->
+    query.* <- S.lowercase (S.strip value);
+    (match cached.* with J.Array xs -> sessions xs | _ -> ())
+  | "stop", _ -> (match busy.* with true -> update "stop" "{}" | false -> ())
+  | "rename", false ->
+    (match busy.*, S.strip (ask_title title.*) with
+     | _, "" -> ()
+     | false, t -> update "rename" (J.to_string (J.Object [("title", J.Text t)]))
+     | _ -> ())
+  | "fork", false -> (match busy.* with false -> update "fork" "{}" | true -> ())
   | "send", _ -> send ()
-  | "open", false -> menu false; reset value; busy.* <- true; controls (); poll ()
+  | "open", false -> menu false; reset value; poll ()
   | "new", false -> menu false; start (); create (fun _ -> finish (); focus ()) failed
   | "delete", false ->
     (match selected.*, busy.* with
@@ -212,4 +261,4 @@ let key k modifier shift typing =
   | "Escape", _, _, _ -> menu false; true
   | _ -> false
 
-let main = bind action key poll; poll ()
+let main = bind action key poll; controls (); poll ()

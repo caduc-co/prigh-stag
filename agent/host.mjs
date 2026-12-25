@@ -1,4 +1,5 @@
 import * as fs from 'node:fs'
+import {isatty} from 'node:tty'
 import path from 'node:path'
 import {execFileSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
@@ -75,8 +76,39 @@ export const agentReview = command => attempt(() => {
 })
 
 export const agentRead = name => attempt(() => read(resolveSafe(text(name))))
-export const agentWrite = (name, original, data) => attempt(() => {
+export const agentTarget = name => attempt(() => resolveSafe(text(name)))
+
+// Quote bytes reversibly, including terminal controls and Unicode direction marks.
+export const agentQuote = s => JSON.stringify(s).replace(/[^\x20-\x7e]/g,
+  c => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'))
+
+export const agentPrompt = preview => attempt(() => {
+  const fd = fs.openSync('/dev/tty', 'r+')
+  try {
+    if (!isatty(fd)) throw Error('Expected a controlling terminal')
+    // A pasted second line must never approve a later proposal.
+    const check = fs.openSync('/dev/tty', fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)
+    try {
+      fs.readSync(check, Buffer.alloc(4096))
+      throw Error('Edit denied: pending terminal input')
+    } catch (e) {
+      if (e.code !== 'EAGAIN') throw e
+    } finally {
+      fs.closeSync(check)
+    }
+    fs.writeFileSync(fd, Buffer.from(preview, 'latin1'))
+    const reply = Buffer.alloc(4096)
+    const n = fs.readSync(fd, reply)
+    return reply.toString('utf8', 0, n)
+  } finally {
+    fs.closeSync(fd)
+  }
+})
+
+export const agentWrite = (name, approved, original, data) => attempt(() => {
   const file = resolveSafe(text(name))
+  if (approved && (bytes(file) !== approved || bytes(read(file)) !== original))
+    throw Error('File changed since read')
   if (data.length > 1024 * 1024) throw Error('Edited file exceeds 1 MiB')
   const stat = fs.lstatSync(file)
   fs.accessSync(file, fs.constants.W_OK)
@@ -97,7 +129,7 @@ export const agentWrite = (name, original, data) => attempt(() => {
   } finally {
     fs.closeSync(fd)
   }
-  return 'Edited ' + text(name)
+  return 'Edited ' + (approved ? agentQuote(name) : text(name))
 })
 
 export const agentIndex = (s, sub, start) => BigInt(s.indexOf(sub, Number(start)))

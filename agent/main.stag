@@ -7,7 +7,10 @@ external post : string -> string -> string -> (string -> unit) -> unit = "agentP
 external env : string -> string = "agentEnv" [@@js]
 external review : string -> result[string, string] = "agentReview" [@@js]
 external read : string -> result[string, string] = "agentRead" [@@js]
-external write : string -> string -> string -> result[string, string] = "agentWrite" [@@js]
+external target : string -> result[string, string] = "agentTarget" [@@js]
+external quote : string -> string = "agentQuote" [@@js]
+external prompt : string -> result[string, string] = "agentPrompt" [@@js]
+external write : string -> string -> string -> string -> result[string, string] = "agentWrite" [@@js]
 external entries : string -> result[string, string] = "agentList" [@@js]
 external search : string -> string -> result[string, string] = "agentSearch" [@@js]
 external index : string -> string -> int -> int = "agentIndex" [@@js]
@@ -45,9 +48,45 @@ let mode =
   | "plan" -> "plan"
   | "chat" -> "chat"
   | "auto-edit" -> "auto-edit"
-  | _ -> fail "PRIGH_MODE must be plan, chat or auto-edit"
+  | "ask" -> "ask"
+  | _ -> fail "PRIGH_MODE must be plan, chat, ask or auto-edit"
 
-let editing = S.equal mode "auto-edit"
+let editing =
+  match mode with
+  | "ask" | "auto-edit" -> true
+  | _ -> false
+
+let approve path before old fresh rest =
+  match mode, env "PRIGH_INTERACTIVE" with
+  | "ask", "1" ->
+    (match target path with
+     | Error e -> Error e
+     | Ok file ->
+       let pos = S.length before in
+       let left =
+         match Int.lt pos 80 with
+         | true -> before
+         | false -> S.drop_prefix before (Int.sub pos 80)
+       in
+       let right =
+         match Int.lt (S.length rest) 80 with
+         | true -> rest
+         | false -> S.prefix rest 80
+       in
+       let preview = S.concat "" [
+         "\nEdit "; quote file; " at byte offset "; Int.to_string pos;
+         "\nUTF-8 bytes (escaped), up to 80 bytes of context on each side";
+         "\n  Before: "; quote left;
+         "\n- Remove: "; quote old;
+         "\n+ Insert: "; quote fresh;
+         "\n  After:  "; quote right;
+         "\nApply this edit? [y/N] "] in
+       match prompt preview with
+       | Ok "y\n" | Ok "yes\n" | Ok "Y\n" | Ok "YES\n" -> Ok file
+       | Error e -> Error e
+       | _ -> Error "Edit denied")
+  | "ask", _ -> Error "Edit denied: ask requires PRIGH_INTERACTIVE=1"
+  | _, _ -> Ok ""
 
 let edit path old replacement =
   match (editing, old, replacement) with
@@ -65,7 +104,10 @@ let edit path old replacement =
          | false -> Error "Text is not unique"
          | true ->
            let rest = S.drop_prefix data (Int.add pos (S.length old)) in
-           write path data (S.concat "" [S.prefix data pos; fresh; rest]))
+           let before = S.prefix data pos in
+           match approve path before old fresh rest with
+           | Error e -> Error e
+           | Ok file -> write path file data (S.concat "" [before; fresh; rest]))
   | _ -> Error "Missing new text"
 
 let tool name args =

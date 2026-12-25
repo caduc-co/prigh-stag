@@ -6,9 +6,9 @@ else
 DRIVER = $(STAG2)/bootstrap/node $(STAG2)/_build/stag2_build.mjs
 WEB_TARGET = browser
 endif
-.PHONY: all compiler agent server web terminal acp review test
+.PHONY: all compiler agent server web terminal acp review export test
 .NOTPARALLEL:
-all: agent server web terminal acp review
+all: agent server web terminal acp review export
 
 compiler:
 ifneq ($(SEED),1)
@@ -16,7 +16,7 @@ ifneq ($(SEED),1)
 endif
 	mkdir -p dist
 
-agent server terminal acp review: compiler
+agent server terminal acp review export: compiler
 	$(DRIVER) compile --target=js -o dist/$@.mjs $@
 
 web: compiler
@@ -24,4 +24,4 @@ web: compiler
 	cp web/index.html web/style.css dist/
 
 test: all
-	node --test test/*.test.mjs acp/test.mjs review/test.mjs server/test.mjs agent/test.mjs
+	node --test test/*.test.mjs acp/test.mjs review/test.mjs server/test.mjs agent/test.mjs export/test.mjs

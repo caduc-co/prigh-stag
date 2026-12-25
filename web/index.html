@@ -17,6 +17,7 @@
   <div class="brand"><svg><use href="#mark"/></svg>Prigh</div>
   <button id="new" data-action="new"><b>＋</b> New session <kbd>⌘ / Ctrl K</kbd></button>
   <h2>Sessions</h2>
+  <input id="filter" type="search" aria-label="Filter sessions" aria-controls="sessions" placeholder="Filter sessions">
   <nav id="sessions" aria-label="Sessions"></nav>
   <div class="connection"><i id="dot"></i><span id="status">Connecting…</span></div>
 </aside>
@@ -27,6 +28,8 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></svg>
     </button>
     <strong id="title">New session</strong>
+    <button id="rename" data-action="rename" disabled aria-label="Rename session">Rename</button>
+    <button id="fork" data-action="fork" disabled aria-label="Fork session">Fork</button>
     <button id="delete" data-action="delete" disabled aria-label="Delete session" title="Delete session">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
     </button>
@@ -43,12 +46,13 @@
       </div>
     </div>
     <div id="messages" role="log" aria-label="Conversation"></div>
-    <div id="busy" hidden>Prigh is working<span>…</span></div>
+    <div id="busy" role="status" hidden>Prigh is working<span>…</span></div>
   </section>
   <footer>
     <div id="error" role="alert"></div>
     <form>
       <textarea id="draft" aria-label="Message Prigh" placeholder="Message Prigh…" rows="1"></textarea>
+      <button id="stop" type="button" data-action="stop" aria-label="Stop generation" hidden>Stop</button>
       <button id="send" type="submit" aria-label="Send message" disabled>↑</button>
     </form>
     <small>Enter to send <span>·</span> Shift + Enter for a new line <span>·</span> / to focus</small>
@@ -85,6 +89,14 @@ globalThis.__stag_externals = {
   hide: (id, b) => el(id).hidden = b,
   toggle: (name, b) => document.body.classList.toggle(name, b),
   confirmDelete: s => confirm(str(s)),
+  askTitle: s => bytes(prompt('Rename session', str(s)) ?? ''),
+  sessionParam: () => bytes(new URL(location.href).searchParams.get('session') ?? ''),
+  setSession(id) {
+    const url = new URL(location.href)
+    if (id) url.searchParams.set('session', str(id))
+    else url.searchParams.delete('session')
+    history.replaceState(history.state, '', url)
+  },
   input: () => bytes(draft.value),
   fill(s) { draft.value = str(s); resize() },
   focusInput: () => draft.focus(),
@@ -99,8 +111,10 @@ globalThis.__stag_externals = {
       } else action(button.dataset.action, bytes(button.dataset.value || ''))
     })
     document.querySelector('form').onsubmit = e => { e.preventDefault(); action('send','') }
+    el('filter').oninput = e => action('filter', bytes(e.target.value))
     draft.oninput = () => { resize(); action('input','') }
     document.addEventListener('keydown', e => {
+      if (e.target === el('filter') && e.key !== 'Escape') return
       if (!e.isComposing && !e.altKey && key(e.key, e.ctrlKey || e.metaKey, e.shiftKey, e.target === draft))
         e.preventDefault()
     })

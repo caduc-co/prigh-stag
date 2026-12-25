@@ -41,6 +41,37 @@ let send path line =
      | None -> false)
   | _ -> display (S.append "Send failed. " (text result "error")); false
 
+(* Return the selected path after a command. Failed requests leave it unchanged. *)
+let action path suffix body =
+  let result = request (S.append path suffix) body in
+  match field result "messages" with
+  | J.Array messages ->
+    let id = text result "id" in
+    display (S.concat "  " [id; text result "title"]);
+    (match suffix with
+     | "" -> L.iter show messages
+     | _ -> ());
+    Some (S.append "/" id)
+  | _ ->
+    display (S.append "Session request failed. " (text result "error"));
+    None
+
+let dispatch path line =
+  match line with
+  | "/stop" -> action path "/stop" "{}"
+  | "/fork" -> action path "/fork" "{}"
+  | "/refresh" -> action path "" ""
+  | "/rename" -> prerr_endline "Usage: /rename TITLE"; None
+  | _ ->
+    match S.starts_with "/rename " line with
+    | true ->
+      let title = S.strip (S.drop_prefix line 8) in
+      action path "/rename" (J.to_string (J.Object [("title", J.Text title)]))
+    | false ->
+      match send path line with
+      | true -> Some path
+      | false -> None
+
 let prompt path =
   print_string "web › ";
   match read_line () with
@@ -48,8 +79,9 @@ let prompt path =
   | Some "/quit" -> ()
   | Some "" -> prompt path
   | Some line ->
-    let _ = send path line in
-    prompt path
+    match dispatch path line with
+    | Some next -> prompt next
+    | None -> prompt path
 
 let connect requested args =
   let id =
@@ -62,9 +94,12 @@ let connect requested args =
   | J.Array messages ->
     display (S.append "Web session " id);
     (match args with
-     | [] -> L.iter show messages; prompt path
+     | [] ->
+       print_endline "/rename TITLE   /fork   /refresh   /stop   /quit";
+       L.iter show messages;
+       prompt path
      | _ ->
-       match send path (S.concat " " args) with
-       | true -> ()
-       | false -> exit 1)
+       match dispatch path (S.concat " " args) with
+       | Some _ -> ()
+       | None -> exit 1)
   | _ -> prerr_endline "Cannot open web session"; exit 1

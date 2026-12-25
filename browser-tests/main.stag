@@ -2,7 +2,10 @@ external fixture : string -> string -> unit = "fixture" [@@js]
 external fill : string -> string -> unit = "fill" [@@js]
 external click : string -> unit = "click" [@@js]
 external visible : string -> string -> unit = "visible" [@@js]
-external accept_dialog : unit -> unit = "acceptDialog" [@@js]
+external hidden : string -> string -> unit = "hidden" [@@js]
+external remember_session : string -> unit = "rememberSession" [@@js]
+external visit_session : string -> unit = "visitSession" [@@js]
+external accept_dialog : string -> unit = "acceptDialog" [@@js]
 external reload : unit -> unit = "reload" [@@js]
 external run : unit -> unit = "run" [@@js]
 
@@ -13,7 +16,37 @@ let check_turn _unit =
   visible ".user" prompt;
   visible ".assistant" answer
 
+let rename title =
+  accept_dialog title;
+  click "#rename";
+  visible "#title" title;
+  visible "#sessions [aria-current=true]" title
+
+let send question reply =
+  fill "#draft" question;
+  click "#send";
+  visible ".user" question;
+  visible ".assistant" reply
+
+let check_history title question reply excluded_question excluded_reply =
+  visit_session title;
+  visible "#title" title;
+  check_turn ();
+  visible ".user" question;
+  visible ".assistant" reply;
+  hidden ".user" excluded_question;
+  hidden ".assistant" excluded_reply
+
+let original = "Original proof"
+let branch = "Second approach"
+let original_prompt = "read original.txt"
+let original_reply = "Original history only"
+let branch_prompt = "read branch.txt"
+let branch_reply = "Branch history only"
+
 let main =
+  fixture "original.txt" original_reply;
+  fixture "branch.txt" branch_reply;
   fixture "proof.txt" answer;
   visible "#sessions" "No sessions yet";
   fill "#draft" prompt;
@@ -21,7 +54,32 @@ let main =
   check_turn ();
   reload ();
   check_turn ();
-  accept_dialog ();
+  rename original;
+  remember_session original;
+  click "#fork";
+  visible "#sessions [aria-current=false]" original;
+  check_turn ();
+  rename branch;
+  remember_session branch;
+  fill "#filter" "ORIG";
+  visible "#sessions [data-action=open]" original;
+  hidden "#sessions [data-action=open]" branch;
+  fill "#filter" "unmatched";
+  visible "#sessions" "No matching sessions";
+  fill "#filter" "";
+  visible "#sessions [aria-current=true]" branch;
+  send branch_prompt branch_reply;
+  visit_session original;
+  visible "#title" original;
+  check_turn ();
+  hidden ".user" branch_prompt;
+  send original_prompt original_reply;
+  check_history branch branch_prompt branch_reply original_prompt original_reply;
+  check_history original original_prompt original_reply branch_prompt branch_reply;
+  accept_dialog "";
+  click "#delete";
+  visible "#title" branch;
+  accept_dialog "";
   click "#delete";
   visible "#sessions" "No sessions yet";
   reload ();

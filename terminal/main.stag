@@ -1,7 +1,7 @@
 module J = Serialization.Json
 module L = Core.List
 
-external run_agent : string -> string = "runAgent" [@@js]
+external run_agent : string -> bool -> string = "runAgent" [@@js]
 external display : string -> unit = "displayReply" [@@js]
 external review : string -> unit = "review" [@@js]
 
@@ -10,34 +10,52 @@ let message role content =
 
 let send history line =
   let pending = L.append [message "user" line] history in
-  let reply = run_agent (J.to_string (J.Array (L.rev pending))) in
+  let reply = run_agent (J.to_string (J.Array (L.rev pending))) false in
   match reply with
   | "" -> None
   | _ ->
     display reply;
     Some (L.append [message "assistant" reply] pending)
 
+let compact history =
+  match history with
+  | [] -> print_endline "No conversation to compact."; history
+  | _ ->
+    let request = message "user"
+      "Summarise this conversation for continuation. Preserve the user's goals, constraints, decisions, work done, relevant paths and remaining tasks. Only return the concise summary." in
+    let input = J.Array (L.rev (L.append [request] history)) in
+    let summary = Core.String.strip (run_agent (J.to_string input) true) in
+    match summary with
+    | "" -> prerr_endline "Compaction failed. Previous history retained."; history
+    | _ ->
+      display summary;
+      [message "assistant" summary; message "user" "Summarise our previous conversation."]
+
 let prompt history =
   print_string "you › ";
   match read_line () with
-  | None -> ()
-  | Some "/quit" -> ()
+  | None -> Jobs.close ()
+  | Some "/quit" -> Jobs.close ()
   | Some "/diff" -> review "diff"; prompt history
   | Some "/status" -> review "status"; prompt history
   | Some "/log" -> review "log"; prompt history
+  | Some "/compact" -> prompt (compact history)
   | Some "/new" -> prompt []
   | Some "" -> prompt history
   | Some line ->
-    match send history line with
-    | Some next -> prompt next
-    | None ->
-      prerr_endline "Turn failed. Previous history retained.";
-      prompt history
+    match Jobs.handle line with
+    | true -> prompt history
+    | false ->
+      match send history line with
+      | Some next -> prompt next
+      | None ->
+        prerr_endline "Turn failed. Previous history retained.";
+        prompt history
 
 let _ =
   match argv () with
   | [] ->
-    print_endline "Prigh   /diff   /status   /log   /new   /quit";
+    print_endline "Prigh   /diff   /status   /log   /bg   /jobs   /output   /kill   /compact   /new   /quit";
     prompt []
   | ["--sessions"] -> Web_client.list_sessions ()
   | ["--session"] -> prerr_endline "Expected session ID or new"; exit 1

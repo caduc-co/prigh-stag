@@ -2,15 +2,17 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 export PRIGH_WORKSPACE="${PRIGH_WORKSPACE:-$PWD}"
+unset PRIGH_INTERACTIVE
 mode=terminal
 while (($#)); do
   case "$1" in
     -web|--web) mode=server ;;
+    export) mode=export; shift; break ;;
     acp|--acp) mode=acp ;;
     diff|status|log) mode=review; break ;;
     -faux|--faux) export PRIGH_FAUX=1 ;;
     -cwd|--cwd) PRIGH_WORKSPACE="$(cd "${2:?missing workspace}" && pwd)"; shift ;;
-    -h|--help) echo 'Usage: prigh [-faux] [-cwd DIR] [-web|acp|diff|status|log|--sessions|--session ID] [--] [PROMPT]'; exit ;;
+    -h|--help) echo 'Usage: prigh [-faux] [-cwd DIR] [-web|acp|diff|status|log|--sessions|--session ID|export ID [markdown|json]] [--] [PROMPT]'; exit ;;
     --) shift; break ;;
     *) break ;;
   esac

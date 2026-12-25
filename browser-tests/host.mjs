@@ -13,8 +13,22 @@ export function click(selector) { steps.push(page => page.locator(selector).clic
 export function visible(selector, hasText) {
   steps.push(page => page.locator(selector, { hasText }).waitFor({ state: 'visible' }))
 }
-export function acceptDialog() {
-  steps.push(page => { page.once('dialog', dialog => dialog.accept()) })
+export function hidden(selector, hasText) {
+  steps.push(page => page.locator(selector, { hasText }).waitFor({ state: 'hidden' }))
+}
+export function acceptDialog(value) {
+  steps.push(page => { page.once('dialog', dialog => dialog.accept(value)) })
+}
+const ids = new Map()
+export function rememberSession(name) {
+  steps.push(async page => {
+    const id = await page.locator('#sessions [aria-current="true"]').getAttribute('data-value')
+    if (!id || [...ids.values()].includes(id)) throw new Error('Expected a distinct session ID for ' + name)
+    ids.set(name, id)
+  })
+}
+export function visitSession(name) {
+  steps.push(page => page.goto(new URL('/?session=' + encodeURIComponent(ids.get(name)), page.url()).href))
 }
 export function reload() { steps.push(page => page.reload()) }
 

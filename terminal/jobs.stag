@@ -1,0 +1,62 @@
+module S = Core.String
+module L = Core.List
+
+external start : string -> string -> bool = "startJob" [@@js]
+external status : string -> string = "jobStatus" [@@js]
+external output : string -> string = "jobOutput" [@@js]
+external stop : string -> bool = "stopJob" [@@js]
+external cleanup : unit -> unit = "closeJobs" [@@js]
+external display : string -> unit = "displayReply" [@@js]
+
+let jobs = Ptr.make []
+
+let show row =
+  match row with
+  | (id, command) ->
+  display (S.concat "" ["["; id; "] "; status id; "  "; command])
+
+let launch command =
+  let id = Int.to_string (Int.add 1 (L.length jobs.*)) in
+  match start id command with
+  | true ->
+    jobs.* <- L.append [(id, command)] jobs.*;
+    display (S.concat "" ["["; id; "] started"])
+  | false -> display "Could not start job"
+
+let with_job verb id =
+  match S.is_empty id, S.for_all Core.Char.is_digit id with
+  | false, true ->
+    (match L.assoc S.equal id jobs.* with
+     | None -> display (S.append "No such job: " id)
+     | Some command ->
+       match verb with
+       | "/output" -> show (id, command); display (output id)
+       | _ ->
+         match stop id with
+         | true -> show (id, command)
+         | false -> display "Job already finished or could not be stopped")
+  | _ -> display (S.concat " " ["Usage:"; verb; "ID"])
+
+let handle line =
+  let rest = S.drop_while (fun c -> Bool.not (Core.Char.is_whitespace c)) line in
+  let verb = S.drop_suffix line (S.length rest) in
+  let arg = S.strip rest in
+  match verb with
+  | "/bg" ->
+    (match arg with
+     | "" -> display "Usage: /bg CMD"
+     | _ -> launch arg);
+    true
+  | "/jobs" ->
+    (match arg, jobs.* with
+     | "", [] -> display "No jobs"
+     | "", rows -> L.iter show (L.rev rows)
+     | _, _ -> display "Usage: /jobs");
+    true
+  | "/output" -> with_job verb arg; true
+  | "/kill" -> with_job verb arg; true
+  | _ -> false
+
+let close (_ : unit) =
+  cleanup ();
+  jobs.* <- []

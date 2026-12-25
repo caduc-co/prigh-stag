@@ -1,0 +1,90 @@
+module J = Serialization.Json
+module S = Core.String
+module L = Core.List
+module B = Core.Buffer
+
+external get : string -> (string -> string -> unit) -> unit = "getSession" [@@js]
+external output : bool -> string -> unit = "writeExport" [@@js]
+
+let usage (_ : unit) =
+  prerr_endline "Usage: node dist/export.mjs ID [markdown|json]";
+  exit 2
+
+let fail msg = prerr_endline msg; exit 1
+let invalid (_ : unit) = fail "Invalid session response"
+
+let field row key =
+  match row with
+  | J.Object fields ->
+    (match L.assoc S.equal key fields with
+     | Some value -> value
+     | None -> J.Null)
+  | _ -> J.Null
+
+(* Indent every line so message text cannot introduce Markdown or HTML. *)
+let render id json session =
+  match field session "id", field session "title", field session "messages", field session "busy" with
+  | J.Text actual, J.Text title, J.Array messages, J.Bool busy ->
+    (match S.equal id actual with false -> invalid () | true -> ());
+    let b = B.create () in
+    let add s = B.add_string b s in
+    add "# Session ";
+    add id;
+    (match busy with true -> add "\n\n*Reply pending*" | false -> ());
+    let section role text =
+      match json with
+      | true -> ()
+      | false ->
+        add "\n\n## ";
+        add role;
+        add "\n\n    ";
+        S.iter (fun c ->
+          match c with
+          | '\n' -> add "\n    "
+          | _ -> B.add_char b c) text
+    in
+    let automatic =
+      match messages with
+      | Cons *(first, _) ->
+        (match field first "content" with
+         | J.Text text -> S.strip text
+         | _ -> "")
+      | [] -> "New session"
+    in
+    (match S.equal title automatic with
+     | true -> ()
+     | false -> section "Title" title);
+    L.iter (fun row ->
+      match field row "role", field row "content" with
+      | J.Text "user", J.Text text -> section "User" text
+      | J.Text "assistant", J.Text text -> section "Assistant" text
+      | _ -> invalid ()) messages;
+    (match json with
+     | true -> output true (J.to_string session)
+     | false -> output false (B.contents b))
+  | _ -> invalid ()
+
+let valid_char c =
+  match c with
+  | '-' -> true
+  | '_' -> true
+  | _ -> Core.Char.is_alphanum c
+
+let run id json =
+  match S.is_empty id, S.for_all valid_char id with
+  | false, true ->
+    get (S.append "/api/sessions/" id) (fun err body ->
+      match err with
+      | "" ->
+        (match J.parse body with
+         | Ok session -> render id json session
+         | Error _ -> invalid ())
+      | _ -> fail err)
+  | _ -> usage ()
+
+let main : unit =
+  match argv () with
+  | [id] -> run id false
+  | [id; "markdown"] -> run id false
+  | [id; "json"] -> run id true
+  | _ -> usage ()

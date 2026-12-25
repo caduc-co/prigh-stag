@@ -14,14 +14,19 @@ external new_id : unit -> string = "newId" [@@js]
 external load : (string -> string -> unit) -> unit = "loadSessions" [@@js]
 external save : string -> string -> bool = "saveSession" [@@js]
 external remove : string -> unit = "removeSession" [@@js]
-external agent : string -> (bool -> string -> unit) -> unit = "runAgent" [@@js]
+type process = {cancel : unit -> unit}
+external agent : string -> (bool -> string -> unit) -> process = "runAgent" [@@js]
 
-type session = {id : string; messages : list[J.t]; busy : bool}
+type turn = Idle | Running of (request -> unit)
+type session = {id : string; label : string; messages : list[J.t]; turn : turn}
+
+let idle id label messages = {id = id; label = label; messages = messages; turn = Idle}
+let busy s = match s.turn with Idle -> false | Running _ -> true
 
 let message role content =
   J.Object [("role", J.Text role); ("content", J.Text content)]
 
-let title s =
+let automatic_title s =
   match L.hd s.messages with
   | Some (J.Object fields) ->
     (match L.assoc S.equal "content" fields with
@@ -29,11 +34,18 @@ let title s =
      | _ -> "New session")
   | _ -> "New session"
 
+let title s = match s.label with "" -> automatic_title s | name -> name
+
+let stored s =
+  match s.label with
+  | "" -> J.Array s.messages
+  | name -> J.Object [("title", J.Text name); ("messages", J.Array s.messages)]
+
 let fields s = [("id", J.Text s.id); ("title", J.Text (title s))]
 let summary s = J.Object (fields s)
 let detail s =
   J.Object (L.append (fields s)
-    [("messages", J.Array s.messages); ("busy", J.Bool s.busy)])
+    [("messages", J.Array s.messages); ("busy", J.Bool (busy s))])
 
 let json r status value = r.reply status "application/json" (J.to_string value)
 let error r status msg = json r status (J.Object [("error", J.Text msg)])
@@ -48,7 +60,7 @@ let main =
     sessions.* <- L.append [s] sessions.*
   in
   let persist r s status value =
-    match save s.id (J.to_string (J.Array s.messages)) with
+    match save s.id (J.to_string (stored s)) with
     | false -> error r 500 "Could not save session"
     | true ->
       put s;
@@ -56,31 +68,48 @@ let main =
   in
   load (fun id data ->
     match J.parse data with
-    | Ok (J.Array messages) -> put {id = id; messages = messages; busy = false}
+    | Ok (J.Array messages) -> put (idle id "" messages)
+    | Ok (J.Object fields) ->
+      (match L.assoc S.equal "title" fields, L.assoc S.equal "messages" fields with
+       | Some (J.Text name), Some (J.Array messages) -> put (idle id name messages)
+       | _ -> prerr_endline (S.append "Invalid session " id))
     | _ -> prerr_endline (S.append "Invalid session " id));
   let send r s content =
     let messages = L.append s.messages [message "user" content] in
-    let pending = {id = s.id; messages = messages; busy = true} in
-    put pending;
-    agent (J.to_string (J.Array messages)) (fun ok output ->
+    let cancelled = Ptr.make false in
+    let child = agent (J.to_string (J.Array messages)) (fun ok output ->
+      match cancelled.* with
+      | true -> ()
+      | false ->
+        put s;
+        (match ok with
+         | false -> error r 502 "Agent failed"
+         | true ->
+           let history = L.append messages [message "assistant" output] in
+           let updated = idle s.id s.label history in
+           persist r updated 200 (detail updated)))
+    in
+    let stop_turn stop_request =
+      cancelled.* <- true;
+      child.cancel ();
       put s;
-      match ok with
-      | false -> error r 502 "Agent failed"
-      | true ->
-        let history = L.append messages [message "assistant" output] in
-        let updated = {id = s.id; messages = history; busy = false} in
-        persist r updated 200 (detail updated))
+      error r 409 "Turn stopped";
+      json stop_request 200 (detail s)
+    in
+    put {id = s.id; label = s.label; messages = messages; turn = Running stop_turn}
   in
   let route r =
     let missing (_ : unit) = error r 404 "Not found" in
-    let existing id action =
+    let lookup id action =
       match L.find (fun s -> S.equal id s.id) sessions.* with
       | None -> missing ()
-      | Some s ->
-        (match r.verb, s.busy with
-         | "GET", _ -> action s
-         | _, true -> error r 409 "Session is busy"
-         | _, false -> action s)
+      | Some s -> action s
+    in
+    let existing id action =
+      lookup id (fun s ->
+        match busy s with
+        | true -> error r 409 "Session is busy"
+        | false -> action s)
     in
     match r.verb, S.split_on_char '/' r.path with
     | "GET", [""; ""] -> r.reply 200 "text/html" (asset "index.html")
@@ -92,11 +121,34 @@ let main =
     | "POST", [""; "api"; "sessions"] ->
       (match J.parse r.body with
        | Ok (J.Object []) ->
-         let s = {id = new_id (); messages = []; busy = false} in
+         let s = idle (new_id ()) "" [] in
          persist r s 201 (summary s)
        | _ -> error r 400 "Expected an empty object")
     | "GET", [""; "api"; "sessions"; id] ->
-      existing id (fun s -> json r 200 (detail s))
+      lookup id (fun s -> json r 200 (detail s))
+    | "POST", [""; "api"; "sessions"; id; "rename"] ->
+      existing id (fun s ->
+        match J.parse r.body with
+        | Ok (J.Object [("title", J.Text name)]) ->
+          (match S.strip name with
+           | "" -> error r 400 "Empty title"
+           | label ->
+             let updated = idle id label s.messages in
+             persist r updated 200 (detail updated))
+        | _ -> error r 400 "Expected string title")
+    | "POST", [""; "api"; "sessions"; id; "fork"] ->
+      existing id (fun s ->
+        match J.parse r.body with
+        | Ok (J.Object []) ->
+          let copy = idle (new_id ()) s.label s.messages in
+          persist r copy 200 (detail copy)
+        | _ -> error r 400 "Expected an empty object")
+    | "POST", [""; "api"; "sessions"; id; "stop"] ->
+      lookup id (fun s ->
+        match J.parse r.body, s.turn with
+        | Ok (J.Object []), Running stop_turn -> stop_turn r
+        | Ok (J.Object []), Idle -> error r 409 "Session is idle"
+        | _ -> error r 400 "Expected an empty object")
     | "DELETE", [""; "api"; "sessions"; id] ->
       existing id (fun s ->
         remove s.id;
