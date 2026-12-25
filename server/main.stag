@@ -234,24 +234,14 @@ let encode = Wire.Json.to_string
 let json r status value = r.reply status "application/json" (encode value)
 let error r status msg = json r status (J.Object [("error", J.Text msg)])
 
-external base64_size : string -> string -> int = "base64Size" [@@js]
 let valid_images images =
   let check remaining items =
     match items with
     | [] -> true
     | Cons * (J.Text data, rest) ->
-      let decode prefix magic =
-        let start = S.length prefix in
-        let size = base64_size (S.sub data start (Int.sub (S.length data) start)) magic in
-        match Int.lt 0 size, Int.le size remaining with
-        | true, true -> check (Int.sub remaining size) rest
-        | _ -> false
-      in
-      let png = "data:image/png;base64," in
-      let jpeg = "data:image/jpeg;base64," in
-      (match S.starts_with png data, S.starts_with jpeg data with
-       | true, _ -> decode png "89504e470d0a1a0a"
-       | _, true -> decode jpeg "ffd8ff"
+      let size = Wire.Image.size data in
+      (match Int.lt 0 size, Int.le size remaining with
+       | true, true -> check (Int.sub remaining size) rest
        | _ -> false)
     | _ -> false
   in

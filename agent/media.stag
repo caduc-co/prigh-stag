@@ -2,8 +2,6 @@ module J = Serialization.Json
 module S = Core.String
 module L = Core.List
 
-external decoded_size : string -> int = "decodedImageSize" [@@js]
-
 let invalid (_ : unit) = prerr_endline "Invalid image attachment"; exit 1
 
 let images msg =
@@ -14,7 +12,7 @@ let images msg =
     let check x =
       match x with
       | J.Text uri ->
-        let n = decoded_size uri in
+        let n = Wire.Image.size uri in
         size.* <- Int.add size.* n;
         (match Int.lt n 1, Int.gt size.* 3145728 with
          | false, false -> uri

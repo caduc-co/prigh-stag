@@ -204,7 +204,7 @@ let check_attachments _unit =
 
 let check_stream _unit =
   let detail = "/api/sessions/mock" in
-  let final = "{\"id\":\"mock\",\"busy\":false,\"messages\":[{\"role\":\"user\",\"content\":\"test stream\"},{\"role\":\"assistant\",\"content\":\"Final reply\"}]}" in
+  let final = "{\"id\":\"mock\",\"busy\":false,\"messages\":[{\"role\":\"user\",\"content\":\"test stream\"},{\"role\":\"assistant\",\"content\":\"Final reply\\n```stag\\nlet n = 1\\n```\"}]}" in
   mock "/api/sessions" "[{\"id\":\"mock\"}]";
   mock detail "{\"id\":\"mock\",\"title\":\"Ready\",\"messages\":[]}";
   hold "/api/sessions/mock/messages";
@@ -222,6 +222,8 @@ let check_stream _unit =
   respond final;
   visible ".assistant" "Final reply";
   hidden ".assistant" "Working";
+  click ".assistant figure button";
+  visible ".assistant figure button" "Copied";
   hidden "#stop" "Stop";
   mock detail "{\"id\":\"mock\",\"busy\":true,\"messages\":[],\"partial\":\"**Resumed**\"}";
   reload ();

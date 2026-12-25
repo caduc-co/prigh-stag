@@ -55,7 +55,7 @@ h1{font-size:clamp(28px,4vw,42px);letter-spacing:-.05em;line-height:1.15;margin:
 #welcome p{color:var(--muted);margin:0 0 28px}
 .ideas{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
 .ideas button{font-size:14px;background:white;border:1px solid var(--line);box-shadow:0 2px 3px #211e2910}
-.ideas b{color:#c84e2c;margin-right:5px}
+[data-stag-root]{display:contents}
 #pins{padding:4px 5%;white-space:nowrap;overflow:auto;flex:none;border-bottom:1px solid var(--line);font-size:13px}
 #pins button,.pin{font-size:13px;padding:5px 9px;color:#51475a}
 #pins button,.pin[aria-pressed=true]{background:#ffdfd3;color:#702e17;margin-left:6px}
@@ -83,7 +83,7 @@ textarea{resize:none;flex:1;min-width:0;padding:8px;max-height:28dvh;font-size:1
 #send:hover:enabled{background:#494358}
 small{display:block;color:var(--muted);text-align:center;margin-top:12px}
 small span{margin:0 5px}
-#error:not(:empty){color:#ac3926;padding:10px;max-height:14vh;overflow:auto;overflow-wrap:anywhere}
+#error:has([data-stag-root] > span:not(:empty)){color:#ac3926;padding:10px;max-height:14vh;overflow:auto;overflow-wrap:anywhere}
 #temporary{margin-top:6px;text-align:left;color:#dedce8;font-size:14px}
 #temporary:before{content:"";display:inline-block;width:12px;height:12px;border:1.5px dashed var(--accent);border-radius:50%;margin-right:10px;vertical-align:-2px}
 .options,#settings,.actions{display:flex;align-items:center;gap:8px}
@@ -91,7 +91,7 @@ small span{margin:0 5px}
 #settings{min-width:0;max-width:100%;padding:7px 10px}
 #settings svg{width:17px;height:17px;flex:none}
 #model-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#mode-label:not(:empty),#memory{flex:none;border-radius:7px;padding:2px 7px;background:#e2efe8;color:#295942;font-size:12px}
+#mode-label:has([data-stag-root] > span:not(:empty)),#memory{flex:none;border-radius:7px;padding:2px 7px;background:#e2efe8;color:#295942;font-size:12px}
 #memory{background:#ede9f6;color:#544075}
 dialog{width:min(420px,94vw);color:inherit;border:none;border-radius:20px;padding:clamp(14px,4vw,26px);box-shadow:0 18px 70px #17142940}
 dialog::backdrop{background:#19162666}

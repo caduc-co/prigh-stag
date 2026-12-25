@@ -1,1 +1,1 @@
-(executable (name sigh_web) (libraries serialization wire vision_web vision sink web))
+(executable (name sigh_web) (libraries serialization wire vision_web vision sink web http))

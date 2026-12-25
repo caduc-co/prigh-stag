@@ -1,6 +1,6 @@
 # Sigh in Stag
 
-A partial rewrite of Prigh for Linux using [Stag 2](https://github.com/evan-a-w/stag2). Stag targets Node.js for the agent, terminal, ACP, Git review and local HTTP service, and the browser for the web client. The web client uses [Vision](https://github.com/evan-a-w/vision) for the connection indicator and starter prompts, and [stag-web](https://github.com/evan-a-w/stag-web) for browser HTTP. Other views still use direct DOM bindings. The compiler emits JavaScript and the project still includes handwritten browser and Node bindings. No OCaml Prigh installation is needed.
+A partial rewrite of Prigh for Linux using [Stag 2](https://github.com/evan-a-w/stag2). Stag targets Node.js for the agent, terminal, ACP, Git review and local HTTP service, and the browser for the web client. The web client uses [Vision](https://github.com/evan-a-w/vision) for reactive text and starter prompts, and [stag-web](https://github.com/evan-a-w/stag-web) for browser HTTP, URL encoding, timers and the clipboard. Other views still use direct DOM bindings. The compiler emits JavaScript and the project still includes handwritten browser and Node bindings. No OCaml Prigh installation is needed.
 
 ## Build and run
 
@@ -13,6 +13,8 @@ make
 ./sigh -faux 'read README.md'
 ./sigh -faux -web
 ```
+
+For an existing checkout, run `git submodule update --init --recursive` and `make` after pulling. The `browser-http` links select the portable modules of stag-web. Its separate standard-input adapter calls `read_all_stdin`, which the pinned Stag 2 compiler does not provide.
 
 The first build bootstraps the full compiler. For a quicker start, `make SEED=1` uses Stag’s checked-in bootstrap compiler directly. This uses the JS target for both browser and Node bundles. The regular build uses Stag’s dedicated browser target.
 

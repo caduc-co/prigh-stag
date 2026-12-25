@@ -61,12 +61,6 @@ function readLines(pipe, limit, receive) {
 const workspace = resolve(process.env.PRIGH_WORKSPACE || process.cwd())
 export const chatOnly = () => process.env.PRIGH_MODE === 'chat'
 
-export function base64Size(data, magic) {
-  const decoded = Buffer.from(data, 'base64')
-  if (!decoded.subarray(0, magic.length / 2).equals(Buffer.from(magic, 'hex'))) return 0n
-  return decoded.toString('base64') === data ? BigInt(decoded.length) : 0n
-}
-
 export function readWorkspace(path, limit, sink) {
   const raw = bytes(path)
   if (!isUtf8(raw) || !constants.O_NOFOLLOW) return false

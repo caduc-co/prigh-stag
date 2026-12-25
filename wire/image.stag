@@ -1,0 +1,61 @@
+module S = Core.String
+
+let sextet c =
+  match c with
+  | 43 -> 62
+  | 47 -> 63
+  | _ ->
+    match Int.ge c 65, Int.le c 90 with
+    | true, true -> Int.sub c 65
+    | _ ->
+      match Int.ge c 97, Int.le c 122 with
+      | true, true -> Int.sub c 71
+      | _ ->
+        match Int.ge c 48, Int.le c 57 with
+        | true, true -> Int.add c 4
+        | _ -> -1
+
+let payload_size url start =
+  let stop = S.length url in
+  let len = Int.sub stop start in
+  match Int.le len 4194304, Int.rem len 4 with
+  | true, 0 ->
+    let byte i = Char.code (String.get url i) in
+    let padding =
+      match byte (Int.sub stop 1), byte (Int.sub stop 2) with
+      | 61, 61 -> 2
+      | 61, _ -> 1
+      | _ -> 0
+    in
+    let last = Int.sub (Int.sub stop padding) 1 in
+    (* The final sextet must have zeroes in all unused bits. *)
+    let divisor = match padding with 2 -> 16 | 1 -> 4 | _ -> 1 in
+    let scan i =
+      match sextet (byte i) with
+      | -1 -> 0
+      | value ->
+        match Int.equal i last with
+        | false -> scan (Int.add i 1)
+        | true ->
+          match Int.rem value divisor with
+          | 0 -> Int.sub (Int.mul (Int.div len 4) 3) padding
+          | _ -> 0
+    in
+    scan start
+  | _ -> 0
+
+(* Match the signature in base64. The last two bits of the eleventh
+   PNG character belong to the following byte, so o through r are valid. *)
+let size url =
+  let png = "data:image/png;base64," in
+  let jpeg = "data:image/jpeg;base64," in
+  match S.starts_with (S.append jpeg "/9j/") url with
+  | true -> payload_size url (S.length jpeg)
+  | false ->
+    let head = S.append png "iVBORw0KGg" in
+    match S.starts_with head url, Int.lt (S.length head) (S.length url) with
+    | true, true ->
+      (match Char.code (String.get url (S.length head)) with
+      | 111 | 112 | 113 | 114 -> payload_size url (S.length png)
+      | _ -> 0)
+    | _ -> 0

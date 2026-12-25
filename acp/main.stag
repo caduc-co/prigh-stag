@@ -3,8 +3,6 @@ module Map = Core.Map
 module L = Core.List
 module S = Core.String
 
-external base64_size : string -> string -> int = "base64Size" [@@js]
-
 external uuid : unit -> string = "uuid" [@@js]
 external timestamp : unit -> string = "timestamp" [@@js]
 external workspace_path : string -> result[string, string] = "workspacePath" [@@js]
@@ -72,34 +70,23 @@ let create id cwd =
 
 let prefix mime = String.concat "" ["data:"; mime; ";base64,"]
 
-let image_size mime data =
-  match Int.lt (S.length data) 4194305 with
-  | true ->
-    let magic = match mime with | "image/png" -> "89504e470d0a1a0a" | _ -> "ffd8ff" in
-    base64_size data magic
-  | false -> -1
-
 let decode_images values =
   let loop rest count remaining acc =
     match rest with
     | [] -> Some (L.rev acc)
     | Cons * (J.Text url, tail) ->
-      let unpack mime =
-        match S.starts_with (prefix mime) url with
-        | false -> None
-        | true ->
-          let data = S.drop_prefix url (S.length (prefix mime)) in
-          let size = image_size mime data in
-          match Int.lt 0 size, Int.lt remaining size with
-          | true, false ->
-            let block = J.Object [("type", J.Text "image"); ("mimeType", J.Text mime); ("data", J.Text data)] in
-            loop tail (Int.sub count 1) (Int.sub remaining size) (cons block acc)
-          | _ -> None
-      in
-      (match count, S.starts_with (prefix "image/png") url with
-       | 0, _ -> None
-       | _, true -> unpack "image/png"
-       | _, false -> unpack "image/jpeg")
+      let size = Wire.Image.size url in
+      (match count, Int.lt 0 size, Int.le size remaining with
+       | 0, _, _ -> None
+       | _, true, true ->
+         let mime = match S.starts_with (prefix "image/png") url with
+           | true -> "image/png"
+           | false -> "image/jpeg"
+         in
+         let data = S.drop_prefix url (S.length (prefix mime)) in
+         let block = J.Object [("type", J.Text "image"); ("mimeType", J.Text mime); ("data", J.Text data)] in
+         loop tail (Int.sub count 1) (Int.sub remaining size) (cons block acc)
+       | _ -> None)
     | _ -> None
   in
   loop values 3 3145728 []

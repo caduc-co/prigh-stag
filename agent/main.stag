@@ -3,7 +3,8 @@ module S = Core.String
 module L = Core.List
 
 external start : (string -> unit) -> unit = "agentStart" [@@js]
-external extension : string -> string -> string -> string -> result[string, string] = "runExtension" [@@js]
+external run_bundle : string -> array[string] -> array[string] -> int -> int -> string ->
+  result[string, string] = "runBundle" [@@js]
 external env : string -> string = "agentEnv" [@@js]
 external review : string -> result[string, string] = "agentReview" [@@js]
 external read : string -> result[string, string] = "agentRead" [@@js]
@@ -220,16 +221,20 @@ let mcp_enabled =
   | _ -> false
 
 let invoke name args =
+  let extension program argv timeout input =
+    run_bundle program argv [|"PRIGH_STREAM=0"; "PRIGH_INTERACTIVE=0"|]
+      timeout 1048576 input
+  in
   match name, delegate_enabled, mcp_enabled with
   | "subagent", true, _ ->
     (match S.strip (get args "task") with
      | "" -> Error "Expected a task"
-     | task -> extension name "" "" (Wire.Json.to_string (J.Object [("task", J.Text task)])))
-  | "mcp_list", _, true -> extension name "" "" "{}"
+     | task -> extension "delegate" [||] 300000 (Wire.Json.to_string (J.Object [("task", J.Text task)])))
+  | "mcp_list", _, true -> extension "mcp" [|"list"|] 60000 "{}"
   | "mcp_call", _, true ->
     (match Wire.Json.parse (get args "arguments") with
      | Ok (J.Object fields) ->
-       extension name (get args "server") (get args "tool") (Wire.Json.to_string (J.Object fields))
+       extension "mcp" [|"call"; get args "server"; get args "tool"|] 60000 (Wire.Json.to_string (J.Object fields))
      | _ -> Error "Expected arguments encoded as a JSON object string")
   | _ -> Error "Tool disabled"
 
@@ -398,8 +403,18 @@ let endpoint base suffix =
     | true -> S.append base suffix
     | false -> S.concat "" [base; "/v1"; suffix]
 
-external memory_context : unit -> string = "memoryContext" [@@js]
-external summarise : string -> string = "summariseHistory" [@@js]
+let optional_output result =
+  match result with Ok output -> output | Error _ -> ""
+
+let memory_context (_ : unit) =
+  match env "PRIGH_MEMORY" with
+  | "0" -> ""
+  | _ -> optional_output (run_bundle "memory" [|"context"|] [||] 5000 131072 "")
+
+let summarise input =
+  optional_output (run_bundle "agent" [||]
+    [|"PRIGH_STREAM=0"; "PRIGH_MODE=chat"; "PRIGH_INTERACTIVE=0";
+      "PRIGH_MEMORY=0"; "PRIGH_COMPACT_BYTES=0"|] 100000 262144 input)
 
 (* Only shrink the request. Persistent transcripts stay available for export. *)
 let compact history =

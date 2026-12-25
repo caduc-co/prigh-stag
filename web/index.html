@@ -154,12 +154,6 @@ function resize() {
 globalThis.__stag_externals = {
   picker: open => open ? el('picker').showModal() : el('picker').close(),
   chooseImages: () => el('upload').click(),
-  base64Size(data, signature) {
-    try {
-      const raw = atob(data)
-      return raw.startsWith(atob(signature)) && btoa(raw) === data ? BigInt(raw.length) : 0n
-    } catch { return 0n }
-  },
   bindImages(add) {
     const files = list => {
       for (const file of list) add(done => {
@@ -175,14 +169,12 @@ globalThis.__stag_externals = {
       files(e.clipboardData.files)
     }
   },
-  encodePath: s => encodeURIComponent(str(s)),
   html(id, value, force) {
     const box = el('scroll')
     const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80
     el(id).innerHTML = str(value)
     if (id === 'messages' && (force || atEnd)) box.scrollTop = box.scrollHeight
   },
-  label: (id, s) => el(id).textContent = str(s),
   disable: (id, b) => el(id).disabled = b,
   hide: (id, b) => el(id).hidden = b,
   toggle: (name, b) => document.body.classList.toggle(name, b),
@@ -206,32 +198,31 @@ globalThis.__stag_externals = {
     target?.scrollIntoView({block:'center'})
   },
   focusInput: () => draft.focus(),
-  bind(action, key, tick) {
+  visible: () => !document.hidden,
+  bind(action, key, focus, copy) {
     document.addEventListener('click', e => {
       const button = e.target.closest('[data-action]')
       if (!button) return
-      if (button.dataset.action === 'copy') {
-        navigator.clipboard?.writeText(button.closest('figure').querySelector('code').textContent)
-          .then(() => button.textContent = 'Copied', () => button.textContent = 'Copy failed')
-        setTimeout(() => button.textContent = 'Copy', 1800)
-      } else action(button.dataset.action, bytes(button.dataset.value || ''))
+      const code = button.closest('figure')?.querySelector('code')
+      if (code && button.dataset.action === 'copy')
+        copy(bytes(code.textContent), value => button.textContent = str(value))
+      else action(button.dataset.action, bytes(button.dataset.value || ''))
     })
-    el('range').onsubmit = e => { e.preventDefault(); action('attach','') }
-    el('settings-form').onsubmit = e => { e.preventDefault(); action('save','') }
-    el('composer').onsubmit = e => { e.preventDefault(); action('send','') }
-    el('search-form').onsubmit = e => { e.preventDefault(); action('search','') }
-    el('search').oninput = () => action('clear-search','')
-    el('filter').oninput = e => action('filter', bytes(e.target.value))
-    draft.oninput = () => { resize(); action('input','') }
+    document.addEventListener('submit', e => {
+      e.preventDefault()
+      action('submit', e.target.id)
+    })
+    document.addEventListener('input', e => {
+      if (e.target === draft) resize()
+      action('change', e.target.id)
+    })
     document.addEventListener('keydown', e => {
       if (document.querySelector('dialog[open]')) return
       if (e.target.matches('input[type=search]') && e.key !== 'Escape') return
       if (!e.isComposing && !e.altKey && key(e.key, e.ctrlKey || e.metaKey, e.shiftKey, e.target === draft))
         e.preventDefault()
     })
-    let ticks = 0
-    setInterval(() => { if (!document.hidden) tick(++ticks % 10 === 0) }, 300)
-    window.addEventListener('focus', () => tick(true))
+    window.addEventListener('focus', () => focus())
   }
 }
 </script>

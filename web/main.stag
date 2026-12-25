@@ -50,9 +50,7 @@ let request method url body done_ =
   | false -> ()
   | true -> current_poll.* <- (fun _ -> Timer.clear timer; abort ())
 
-external encode : string -> string = "encodePath" [@@js]
 external html : string -> string -> bool -> unit = "html" [@@js]
-external label : string -> string -> unit = "label" [@@js]
 external disable : string -> bool -> unit = "disable" [@@js]
 external hide : string -> bool -> unit = "hide" [@@js]
 external toggle : string -> bool -> unit = "toggle" [@@js]
@@ -68,28 +66,33 @@ external fill : string -> unit = "fill" [@@js]
 external reveal : string -> unit = "reveal" [@@js]
 external focus : unit -> unit = "focusInput" [@@js]
 
-external bind : (string -> string -> unit) -> (string -> bool -> bool -> bool -> bool) -> (bool -> unit) -> unit = "bind" [@@js]
+external bind : (string -> string -> unit) -> (string -> bool -> bool -> bool -> bool) ->
+  (unit -> unit) -> (string -> (string -> unit) -> unit) -> unit = "bind" [@@js]
 
 external picker : bool -> unit = "picker" [@@js]
 external choose_images : unit -> unit = "chooseImages" [@@js]
 external bind_images : (((string -> unit) -> unit) -> string -> int -> unit) -> unit = "bindImages" [@@js]
-external base64_size : string -> string -> int = "base64Size" [@@js]
 
 module App = Vision.App
 module V = Vision.View
 module I = Sink.Incr
 
-let set_connection = Ptr.make (fun (_ : bool) -> ())
-
-let connection ctx =
-  let state = I.Var.create (App.state ctx) "Connecting…" in
-  set_connection.* <- (fun online ->
-    App.dispatch ctx (fun _ ->
-      I.Var.set state (match online with true -> "Connected" | false -> "Reconnecting…")));
-  I.map (I.Var.watch state) V.text
+(* Mount each fixed label once. Vision retains the DOM node as its value changes. *)
+let labels = Ptr.make []
+let label id value =
+  match L.assoc S.equal id labels.* with
+  | Some set -> set value
+  | None ->
+    let build ctx =
+      let state = I.Var.create (App.state ctx) value in
+      let set text = App.dispatch ctx (fun _ -> I.Var.set state text) in
+      labels.* <- L.append [(id, set)] labels.*;
+      I.map (I.Var.watch state) V.text
+    in
+    let _dispose = Vision_web.Dom.mount id build in ()
 
 let api = "/api/sessions"
-let path id = M.join [api; "/"; encode id]
+let path id = M.join [api; "/"; Http.Url.encode id]
 let selected = Ptr.make (session_param ())
 let query = Ptr.make ""
 let cached = Ptr.make J.Null
@@ -145,16 +148,7 @@ let images = Ptr.make []
 let reading = Ptr.make 0
 let total = Ptr.make 0
 let limit = 3145728
-let image_size url =
-  let payload prefix signature =
-    match Int.gt (S.length url) (Int.add 4194304 (S.length prefix)) with
-    | true -> 0
-    | false -> base64_size (S.drop_prefix url (S.length prefix)) signature
-  in
-  match S.starts_with "data:image/png;base64," url, S.starts_with "data:image/jpeg;base64," url with
-  | true, _ -> payload "data:image/png;base64," "iVBORw0KGgo="
-  | _, true -> payload "data:image/jpeg;base64," "/9j/"
-  | _ -> 0
+let image_size url = Wire.Image.size url
 
 (* Only canonical base64 in a fixed raster data URL can reach src. *)
 let thumbnails editable items =
@@ -352,7 +346,7 @@ let guarded generation verb url body success failure =
     | true ->
       let connected = Int.gt status 0 in
       toggle "offline" (match connected with true -> false | false -> true);
-      set_connection.* connected;
+      label "status" (match connected with true -> "Connected" | false -> "Reconnecting…");
       match status, Wire.Json.parse raw with
       | 0, _ -> failure "Could not reach Sigh. Check your connection."
       | 204, _ -> success raw J.Null
@@ -387,7 +381,7 @@ let browse path =
   let stamp = file_generation.* in
   lines.* <- [];
   hide "range" true;
-  label "entries" "";
+  html "entries" "" false;
   file_status "Loading…";
   let show obj =
     location.* <- path;
@@ -753,7 +747,38 @@ let key k modifier shift typing =
   | "Escape", _, _, _ -> menu false; true
   | _ -> false
 
-let tick regular = match regular, busy.* with false, false -> () | _ -> poll ()
+external visible : unit -> bool = "visible" [@@js]
+
+let tick count =
+  let next _ =
+    let n = match visible () with true -> Int.succ count | false -> count in
+    let regular = Int.equal n 10 in
+    (match visible (), regular, busy.* with
+     | false, _, _ | _, false, false -> ()
+     | _ -> poll ());
+    tick (match regular with true -> 0 | false -> n)
+  in
+  let _timer = Timer.after 300 next in ()
+
+let copy text caption =
+  let complete ok =
+    caption (match ok with true -> "Copied" | false -> "Copy failed");
+    let _timer = Timer.after 1800 (fun _ -> caption "Copy") in ()
+  in
+  let _cancel = Web.Browser.copy text complete in ()
+
+let dispatch kind id =
+  match kind, id with
+  | "submit", "range" -> action "attach" ""
+  | "submit", "settings-form" -> action "save" ""
+  | "submit", "composer" -> action "send" ""
+  | "submit", "search-form" -> action "search" ""
+  | "change", "draft" -> controls ()
+  | "change", "filter" -> action "filter" (read_value id)
+  | "change", "search" -> clear_search ()
+  | "change", _ | "submit", _ -> ()
+  | _ -> action kind id
+
 let suggestions ctx =
   let idea caption prompt =
     V.button caption (App.event ctx (fun _ -> action "prompt" prompt))
@@ -764,6 +789,6 @@ let suggestions ctx =
     idea ">_  Debug an error" "Help me debug this error: "])
 
 let main =
-  let _status = Vision_web.Dom.mount "status" connection in
+  label "status" "Connecting…";
   let _suggestions = Vision_web.Dom.mount "suggestions" suggestions in
-  bind_images add_image; bind action key tick; controls (); poll (); check_files ()
+  bind_images add_image; bind dispatch key poll copy; tick 0; controls (); poll (); check_files ()
