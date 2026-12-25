@@ -12,7 +12,7 @@ function echoAgent(t) {
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   symlinkSync(new URL('../dist/acp.mjs', import.meta.url), join(cwd, 'acp.mjs'))
   writeFileSync(join(cwd, 'agent.mjs'), `
-    import { readFileSync } from 'node:fs'
+    import { readFileSync, writeSync } from 'node:fs'
     import assert from 'node:assert/strict'
     assert.equal(process.env.PRIGH_FAUX, '1')
     assert.equal(process.env.PRIGH_WORKSPACE, process.cwd())
@@ -20,6 +20,32 @@ function echoAgent(t) {
     assert.equal(input.split('\\n').length, 2)
     const history = JSON.parse(input)
     switch (history.at(-1).content) {
+      case 'buffered':
+        assert.equal(process.env.PRIGH_STREAM, '0')
+        console.log('buffered')
+        break
+      case 'live':
+      case 'broken':
+        assert.equal(process.env.PRIGH_STREAM, '1')
+        writeSync(3, '{"delta":"partial"}\\n')
+        if (history.at(-1).content === 'broken') process.exit(7)
+        setTimeout(() => process.exit(1), 5000)
+        break
+      case 'stream': {
+        assert.equal(process.env.PRIGH_STREAM, '1')
+        writeSync(3, 'bad\\n{"delta":2}\\n{"delta":"x","extra":true}\\n')
+        writeSync(3, Buffer.from('{"delta":"\\xff"}\\n', 'latin1'))
+        const data = Buffer.from('{"delta":"checking\\\\n"}\\n{"delta":"🌏"}\\n{"delta":" done"}\\n')
+        const split = data.indexOf('🌏') + 1
+        writeSync(3, data.subarray(0, split))
+        writeSync(3, data.subarray(split))
+        console.log('🌏 done')
+        break
+      }
+      case 'tail':
+        writeSync(3, '{"delta":"first"}\\n{"delta":"unfinished"}')
+        console.log('first second')
+        break
       case 'limit':
         assert.equal(history.at(-1).images.reduce((n, url) =>
           n + Buffer.from(url.split(',')[1], 'base64').length, 0), 3 * 1024 * 1024)
@@ -31,9 +57,9 @@ function echoAgent(t) {
     }
   `)
   let child, lines
-  function start(workspace = '') {
+  function start(workspace = '', stream) {
     child = spawn(process.execPath, [join(cwd, 'acp.mjs')], {
-      env: { ...process.env, PRIGH_FAUX: '1', PRIGH_HOME: cwd, PRIGH_WORKSPACE: workspace },
+      env: { ...process.env, PRIGH_FAUX: '1', PRIGH_HOME: cwd, PRIGH_WORKSPACE: workspace, PRIGH_STREAM: stream },
       stdio: ['pipe', 'pipe', 'inherit']
     })
     lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
@@ -242,6 +268,49 @@ test('ACP ordered replay, silent resume and isolated close across two sessions',
   await shutdown()
 })
 
+test('ACP streams live deltas, saves only completed stdout and honours opt-out', { timeout: 15000 }, async t => {
+  const { cwd, send, read, shutdown, start } = echoAgent(t)
+  send(1, 'session/new', { cwd })
+  const { sessionId } = (await read(1)).result
+  const prompt = text => send(text, 'session/prompt', { sessionId, prompt: [{ type: 'text', text }] })
+  async function chunk(text, sessionUpdate = 'agent_message_chunk') {
+    const event = await read()
+    assert.equal(event.method, 'session/update')
+    assert.deepEqual(event.params, { sessionId, update: { sessionUpdate, content: { type: 'text', text } } })
+  }
+
+  // The child waits for cancellation, so this chunk must arrive before exit.
+  prompt('live')
+  await chunk('partial')
+  send(undefined, 'session/cancel', { sessionId })
+  assert.equal((await read('live')).result.stopReason, 'cancelled')
+  prompt('broken')
+  await chunk('partial')
+  assert.equal((await read('broken')).error.code, -32603)
+  prompt('stream')
+  await chunk('checking\n')
+  await chunk('🌏')
+  await chunk(' done')
+  assert.equal((await read('stream')).result.stopReason, 'end_turn')
+  prompt('tail')
+  await chunk('first')
+  await chunk(' second')
+  assert.equal((await read('tail')).result.stopReason, 'end_turn')
+  await shutdown()
+
+  start(cwd, '0')
+  send(2, 'session/load', { cwd, sessionId })
+  await chunk('stream', 'user_message_chunk')
+  await chunk('🌏 done')
+  await chunk('tail', 'user_message_chunk')
+  await chunk('first second')
+  assert.deepEqual((await read(2)).result, {})
+  prompt('buffered')
+  await chunk('buffered')
+  assert.equal((await read('buffered')).result.stopReason, 'end_turn')
+  await shutdown()
+})
+
 test('ACP edit permission over fd 4', { timeout: 15000 }, async t => {
   const cwd = mkdtempSync(join(tmpdir(), 'acp-approval-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
@@ -265,10 +334,11 @@ test('ACP edit permission over fd 4', { timeout: 15000 }, async t => {
     const result = JSON.parse(line)
     assert.equal(result.id, id)
     assert.equal(typeof result.allow, 'boolean')
-    process.stdout.write(String(result.allow))
+    writeFileSync(3, '{"delta":"decision: "}\\n')
+    process.stdout.write('decision: ' + result.allow)
   `)
   const child = spawn(process.execPath, ['--import', join(cwd, 'timer.mjs'), join(cwd, 'acp.mjs')], {
-    env: { ...process.env, PRIGH_INTERACTIVE: '1', PRIGH_HOME: cwd, PRIGH_WORKSPACE: cwd },
+    env: { ...process.env, PRIGH_INTERACTIVE: '1', PRIGH_STREAM: '1', PRIGH_HOME: cwd, PRIGH_WORKSPACE: cwd },
     stdio: ['pipe', 'pipe', 'inherit']
   })
   t.after(() => child.kill())
@@ -320,6 +390,7 @@ test('ACP edit permission over fd 4', { timeout: 15000 }, async t => {
       sessionUpdate: 'tool_call_update', toolCallId: req.params.toolCall.toolCallId,
       status: allow ? 'completed' : 'failed'
     })
+    assert.equal((await read()).params.update.content.text, 'decision: ')
     assert.equal((await read()).params.update.content.text, String(allow))
     assert.deepEqual(await read(), { jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } })
     id++

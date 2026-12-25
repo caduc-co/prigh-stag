@@ -241,7 +241,7 @@ export const agentSkillBases = () => attempt(() => skillBases().join('\n'))
 function skillPath(base, name) {
   base = text(base)
   name = text(name)
-  if (!skillBases().includes(base) || !/^\.(prigh|claude|agents)\/skills(\/|$)/.test(name))
+  if (!skillBases().includes(base) || !/^\.(sigh|prigh|claude|agents)\/skills(\/|$)/.test(name))
     throw Error('Expected an inherited skill path')
   return resolveSafe(name, base)
 }

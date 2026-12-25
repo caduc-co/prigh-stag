@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")" && pwd)"
+# Keep old launch configurations working. SIGH_* takes precedence.
+for key in "${!SIGH_@}"; do
+  export "PRIGH_${key#SIGH_}=${!key}"
+done
+if [[ -n "${HOME:-}" && ! -d "$HOME/.prigh-stag" ]]; then
+  export PRIGH_HOME="${PRIGH_HOME:-$HOME/.sigh}"
+fi
+export PRIGH_WORKSPACE="${PRIGH_WORKSPACE:-$PWD}"
+unset PRIGH_INTERACTIVE PRIGH_APPROVAL_FD
+mode=terminal
+while (($#)); do
+  case "$1" in
+    --tui) export PRIGH_TUI=1 ;;
+    --resume) export PRIGH_RESUME="${2:?missing session name}"; shift ;;
+    -web|--web) mode=server ;;
+    desktop|mcp|delegate|memory|trees|forge|export) mode=$1; shift; break ;;
+    acp|--acp) mode=acp ;;
+    diff|status|log|comment|comments|resolve) mode=review; break ;;
+    -faux|--faux) export PRIGH_FAUX=1 ;;
+    -cwd|--cwd) PRIGH_WORKSPACE="$(cd "${2:?missing workspace}" && pwd)"; shift ;;
+    -h|--help) echo 'Usage: sigh [-faux] [-cwd DIR] [--tui|--resume NAME|-web|desktop|mcp|delegate|memory|trees|forge|acp|diff|status|log|comment|comments|resolve|--image FILE|--sessions|--session ID|export ID [markdown|json]] [--] [PROMPT]'; exit ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+  shift
+done
+cd "$root"
+if [[ ! -f dist/$mode.mjs || ! -f dist/agent.mjs ||
+      ( ( $mode == server || $mode == desktop ) && ( ! -f dist/web.mjs || ! -f dist/server.mjs ) ) ]]; then
+  make >&2
+fi
+exec node "dist/$mode.mjs" "$@"

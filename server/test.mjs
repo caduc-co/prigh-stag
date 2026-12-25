@@ -44,8 +44,6 @@ async function request(method, route, body, status, headers = {'X-Prigh':'1'}) {
 try {
   mkdirSync(dist)
   mkdirSync(home + '/server')
-  mkdirSync(home + '/wire')
-  copyFileSync('wire/host.mjs', home + '/wire/host.mjs')
   copyFileSync('dist/server.mjs', dist + '/server.mjs')
   copyFileSync('server/host.mjs', home + '/server/host.mjs')
   for (const name of ['index.html','style.css','web.mjs']) writeFileSync(dist + '/' + name, name)

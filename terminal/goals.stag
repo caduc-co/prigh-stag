@@ -69,8 +69,8 @@ let remind arg =
 
 let goal_message count =
   let title = match count with
-    | 0 -> "[prigh goal]"
-    | _ -> S.concat "" ["[prigh goal: continuation "; Int.to_string count; " of "; Int.to_string cap; "]"]
+    | 0 -> "[sigh goal]"
+    | _ -> S.concat "" ["[sigh goal: continuation "; Int.to_string count; " of "; Int.to_string cap; "]"]
   in
   S.concat "\n" [title; "Work on this goal until it is fully achieved:"; "<goal>"; goal.*; "</goal>";
     "Check current evidence. Once every requirement is verified, call goal_complete with a short summary."]
@@ -93,7 +93,7 @@ let stop reason =
   display "Goal stopped. Use /goal resume to continue."
 
 let reminder_message r =
-  S.concat "" ["[prigh reminder: "; r.name; "] "; r.text]
+  S.concat "" ["[sigh reminder: "; r.name; "] "; r.text]
 
 (* Periodic reminders accompany the next scheduled request after N successes. *)
 let prepare line =

@@ -139,23 +139,13 @@ let anthropic _ =
   in
   (event, fun _ -> J.Object [("content", J.Array (L.rev blocks.*))])
 
-let post url headers body receive =
-  let enabled =
-    match env "PRIGH_TOKEN_BUDGET", env "PRIGH_USAGE" with
-    | "", "1" -> false
-    | "", _ -> S.equal (env "PRIGH_STREAM") "1"
-    | _ -> false
-  in
-  let payload =
-    match enabled with
-    | false -> body
-    | true ->
-      match parse body with
-      | J.Object fields -> Wire.Json.to_string (J.Object (L.append [("stream", J.Bool true)] fields))
-      | _ -> fail "Invalid request"
-  in
-  let claude = S.equal (S.lowercase (env "PRIGH_PROVIDER")) "anthropic" in
-  let decoder = match claude with true -> anthropic () | false -> openai () in
+let enabled =
+  match env "PRIGH_TOKEN_BUDGET", env "PRIGH_USAGE" with
+  | "", "1" -> false
+  | "", _ -> S.equal (env "PRIGH_STREAM") "1"
+  | _ -> false
+
+let transmit url headers payload needs_final_event decoder receive =
   match decoder with (event, response) ->
   let data = Ptr.make [] in
   let complete = Ptr.make false in
@@ -165,7 +155,7 @@ let post url headers body receive =
     | lines ->
       let raw = S.strip (S.concat "\n" (L.rev lines)) in
       data.* <- [];
-      match raw, claude with
+      match raw, needs_final_event with
       | "[DONE]", false -> complete.* <- true
       | "", _ -> ()
       | _ ->
@@ -190,3 +180,16 @@ let post url headers body receive =
     | false -> fail "Incomplete provider stream"
   in
   request url headers payload enabled line finish receive
+
+let post url headers body receive =
+  let payload =
+    match enabled with
+    | false -> body
+    | true ->
+      match parse body with
+      | J.Object fields -> Wire.Json.to_string (J.Object (L.append [("stream", J.Bool true)] fields))
+      | _ -> fail "Invalid request"
+  in
+  let claude = S.equal (S.lowercase (env "PRIGH_PROVIDER")) "anthropic" in
+  let decoder = match claude with true -> anthropic () | false -> openai () in
+  transmit url headers payload claude decoder receive

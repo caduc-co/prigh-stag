@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 
@@ -71,4 +71,31 @@ test('invalid configuration fails closed and rules cannot edit themselves', t =>
   }
   assert.equal(existsSync(join(dir, 'file')), false)
   run(create('file'), 0, 'auto-edit', '')
+})
+
+test('rules require a regular UTF-8 file of at most 1 MiB', t => {
+  const {dir, file, run} = fixture(t, {})
+  const link = join(dir, 'link.json')
+  symlinkSync(file, link)
+  run(create('linked'), 1, 'auto-edit', link)
+  const limit = 1024 * 1024
+  writeFileSync(file, '{}'.padEnd(limit + 1))
+  run(create('oversize'), 1)
+  writeFileSync(file, '{}'.padEnd(limit))
+  run(create('boundary'), 0)
+  writeFileSync(file, Buffer.from('{"deny":["\xff"]}', 'latin1'))
+  run(create('invalid'), 1)
+})
+
+test('canonical rules path protects a Unicode file through a directory alias', t => {
+  const {dir, run} = fixture(t, {})
+  mkdirSync(join(dir, 'config'))
+  symlinkSync('config', join(dir, 'alias'))
+  const file = join(dir, 'config', 'règles.json')
+  writeFileSync(file, '{"allow":["**"]}')
+  const config = join(dir, 'alias', 'règles.json')
+  run(create('other'), 0, 'auto-edit', config)
+  assert.match(run('edit ./config//règles.json allow => deny', 1, 'auto-edit', config),
+    /denied by path rules/i)
+  assert.equal(readFileSync(file, 'utf8'), '{"allow":["**"]}')
 })

@@ -63,7 +63,7 @@ let payload body =
       | J.Array xs -> [("tools", J.Array (L.map tool xs))]
       | _ -> []
     in
-    let fields = [("model", field obj "model"); ("stream", J.Bool false);
+    let fields = [("model", field obj "model"); ("stream", J.Bool Stream.enabled);
       ("input", J.Array (L.concat_map input turns))] in
     Wire.Json.to_string (J.Object (L.append fields (L.append instructions tools)))
 
@@ -101,5 +101,28 @@ let response raw =
   Wire.Json.to_string (J.Object [("usage", field obj "usage"); ("choices", J.Array [J.Object [("message", msg)]])])
 
 let post url headers body receive =
-  Stream.request url headers (payload body) false (fun _ -> false) (fun _ -> ())
+  (* Deltas are previews only. Use the authoritative completed object for
+     tool arguments so a truncated stream cannot execute a partial call. *)
+  let completed = Ptr.make J.Null in
+  let event obj =
+    match get obj "type" with
+    | "response.output_text.delta" | "response.refusal.delta" ->
+      (match get obj "delta" with
+       | "" -> ()
+       | text -> Stream.preview (S.append (Wire.Json.to_string (J.Object [("delta", J.Text text)])) "\n"));
+      false
+    | "response.completed" ->
+      let final = field obj "response" in
+      (match get final "status" with
+       | "completed" -> completed.* <- final; true
+       | _ -> Stream.fail "Missing completed Responses result")
+    | "response.failed" | "response.incomplete" | "error" -> Stream.fail "Responses stream failed"
+    | _ -> false
+  in
+  let finish _ =
+    match completed.* with
+    | J.Null -> Stream.fail "Incomplete Responses stream"
+    | obj -> obj
+  in
+  Stream.transmit url headers (payload body) true (event, finish)
     (fun raw -> receive (response raw))

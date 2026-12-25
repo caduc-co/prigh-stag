@@ -1,11 +1,103 @@
 module J = Serialization.Json
 module L = Core.List
+module S = Core.String
+module B = Core.Buffer
 
-(* The standard codec still validates the tree, number lexemes and field names.
-   Replace large leaf strings for the lifetime of just one codec call. *)
-type strings = {pack : string -> string; unpack : string -> string;
-                stash : string -> string; restore : string -> string}
-external pool : unit -> strings = "stringPool" [@@js]
+(* Core.Buffer stores a fragment per add_char. Keep large plain ASCII
+   values as slices instead. All other strings go through the stdlib. *)
+let threshold = 4096
+let byte s i = Core.Char.code (S.get s i)
+
+let plain_end s size i =
+  match Int.lt i size with
+  | false -> i
+  | true ->
+    match Char.code (String.get s i) with
+    | 34 | 92 -> i
+    | c ->
+      match Int.lt c 32 with
+      | true -> i
+      | false ->
+        match Int.lt c 128 with
+        | false -> i
+        | true -> plain_end s size (Int.add i 1)
+
+(* Visit value strings in document order. Skip escaped quotes and leave
+   field names intact for duplicate checks. Never remove delimiters. *)
+let rewrite raw replace =
+  let size = S.length raw in
+  let out = B.create () in
+  let copy start stop = B.add_substring out raw start (Int.sub stop start) in
+  let key i =
+    match Int.lt i size with
+    | false -> false
+    | true ->
+      match byte raw i with
+      | 32 | 9 | 10 | 13 -> key (Int.add i 1)
+      | 58 -> true
+      | _ -> false
+  in
+  let closing i =
+    match Int.lt i size with
+    | false -> size
+    | true ->
+      match byte raw i with
+      | 34 -> i
+      | 92 -> closing (Int.add i 2)
+      | _ -> closing (Int.add i 1)
+  in
+  let scan i start index =
+    match Int.lt i size with
+    | false -> copy start size
+    | true ->
+      let next = Int.add i 1 in
+      match byte raw i with
+      | 34 ->
+        let plain = plain_end raw size next in
+        let stop = closing plain in
+        let after = Int.add stop 1 in
+        (match Int.equal stop size with
+         | true -> copy start size
+         | false ->
+           match key after with
+           | true -> scan after start index
+           | false ->
+             let resume =
+               match replace index next stop (Int.equal plain stop) with
+               | None -> start
+               | Some text ->
+                 copy start next;
+                 B.add_string out text;
+                 stop
+             in
+             scan after resume (Int.add index 1))
+      | _ -> scan next start index
+  in
+  scan 0 0 0;
+  B.contents out
+
+(* Only the ordinal of a text value identifies it. An empty string,
+   including one decoded from input, has no special meaning. *)
+type slice = {index : int; offset : int; text : string}
+
+let lookup slices =
+  let pending = Ptr.make (L.rev slices) in
+  fun index ->
+    match pending.* with
+    | [] -> None
+    | Cons * (item, rest) ->
+      match Int.equal item.index index with
+      | false -> None
+      | true ->
+        pending.* <- rest;
+        Some item.text
+
+let indexed f =
+  let index = Ptr.make 0 in
+  fun s ->
+    let current = index.* in
+    index.* <- Int.add current 1;
+    f current s
 
 let map_text f depth value =
   match Int.gt depth 128 with
@@ -21,19 +113,58 @@ let map_text f depth value =
     | _ -> value
 
 let parse raw =
-  match Int.lt (String.length raw) 4096 with
+  match Int.lt (S.length raw) threshold with
   | true -> J.parse raw
   | false ->
-    let p = pool () in
-    match J.parse (p.pack raw) with
-    | Ok value -> Ok (map_text p.restore 0 value)
-    | Error e -> Error e
+    let slices = Ptr.make [] in
+    let compact index start stop plain =
+      let len = Int.sub stop start in
+      match plain, Int.ge len threshold with
+      | true, true ->
+        let item = {index = index; offset = start; text = S.sub raw start len} in
+        slices.* <- Cons (Box.make (item, slices.*));
+        Some ""
+      | _ -> None
+    in
+    let small = rewrite raw compact in
+    match slices.* with
+    | [] -> J.parse raw
+    | items ->
+      match J.parse small with
+      | Ok value ->
+        let find = lookup items in
+        let restore index s =
+          match find index with
+          | None -> s
+          | Some text -> text
+        in
+        Ok (map_text (indexed restore) 0 value)
+      | Error e ->
+        let expand pos item =
+          match Int.ge pos item.offset with
+          | true -> Int.add pos (S.length item.text)
+          | false -> pos
+        in
+        Error {offset = L.fold_left expand e.offset (L.rev items); message = e.message}
 
 let to_string value =
-  let p = pool () in
-  let compact s =
-    match Int.lt (String.length s) 4096 with
+  let slices = Ptr.make [] in
+  let compact current s =
+    let size = S.length s in
+    match Int.lt size threshold with
     | true -> s
-    | false -> p.stash s
+    | false ->
+      match Int.equal (plain_end s size 0) size with
+      | false -> s
+      | true ->
+        let item = {index = current; offset = 0; text = s} in
+        slices.* <- Cons (Box.make (item, slices.*));
+        ""
   in
-  p.unpack (J.to_string (map_text compact 0 value))
+  let raw = J.to_string (map_text (indexed compact) 0 value) in
+  match slices.* with
+  | [] -> raw
+  | items ->
+    let find = lookup items in
+    let insert index _ _ _ = find index in
+    rewrite raw insert

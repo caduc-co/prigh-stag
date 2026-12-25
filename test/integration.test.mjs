@@ -9,6 +9,18 @@ import {join} from 'node:path'
 
 const env = {PATH: process.env.PATH, PRIGH_FAUX: '1', PORT: '0'}
 
+test('Sigh launcher prefers its own options and preserves the old command', () => {
+  const run = command => spawnSync(command, ['hello'], {
+    env: {PATH: process.env.PATH, PRIGH_FAUX:'0', SIGH_FAUX:'1'},
+    input:'', encoding:'utf8', timeout:15000
+  })
+  for (const command of ['./sigh', './prigh']) {
+    const result = run(command)
+    assert.equal(result.status,0,result.stderr)
+    assert.equal(result.stdout.trim(),'Faux: hello')
+  }
+})
+
 test('terminal supports one-shot and interactive input', () => {
   const run = (args, input) => {
     const p = spawnSync('./prigh', args, {env, input, encoding: 'utf8', timeout: 15000})
@@ -86,7 +98,7 @@ test('saved chats use their own model on the next provider call after restart', 
 
 test('web chat survives a restart and supports deletion', {timeout: 30000}, async t => {
   const {api, restart, base} = await webFixture(t)
-  for (const path of ['/', '/style.css', '/web.mjs']) {
+  for (const path of ['/', '/style.css', '/web.mjs', '/stag-web/web/host.mjs']) {
     const res = await fetch(base() + path)
     assert.equal(res.status, 200)
     assert.ok((await res.text()).length > 100)

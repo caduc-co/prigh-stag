@@ -4,3 +4,12 @@
 [submodule "stag-stdlib"]
 	path = stag-stdlib
 	url = https://github.com/evan-a-w/stag-stdlib.git
+[submodule "vision"]
+	path = vision
+	url = https://github.com/evan-a-w/vision.git
+[submodule "stag-web"]
+	path = stag-web
+	url = https://github.com/evan-a-w/stag-web.git
+[submodule "sink"]
+	path = sink
+	url = https://github.com/evan-a-w/sink.git

@@ -1,0 +1,55 @@
+module J = Serialization.Json
+module L = Core.List
+module S = Core.String
+
+external name : unit -> string = "resumeName" [@@js]
+external read : string -> result[string, string] = "readChat" [@@js]
+external write : string -> string -> result[string, string] = "writeChat" [@@js]
+
+let fail msg = prerr_endline msg; exit 1
+
+let valid_name key =
+  let valid c = match c with '-' | '_' -> true | _ -> Core.Char.is_alphanum c in
+  match Int.gt (S.length key) 64 with
+  | true -> false
+  | false -> S.for_all valid key
+
+(* Only complete user/assistant pairs can be committed. *)
+let valid_history items =
+  match items with
+  | [] -> true
+  | Cons * (J.Object user, Cons * (J.Object [("role", J.Text "assistant"); ("content", J.Text _)], rest)) ->
+    (match user with
+     | [("role", J.Text "user"); ("content", J.Text _)] -> valid_history rest
+     | [("role", J.Text "user"); ("content", J.Text _); ("images", J.Array images)] ->
+       (match L.for_all (fun image -> match image with J.Text _ -> true | _ -> false) images with
+        | true -> valid_history rest
+        | false -> false)
+     | _ -> false)
+  | _ -> false
+
+let load (_ : unit) =
+  match name () with
+  | "" -> []
+  | key ->
+    match valid_name key with
+    | false -> prerr_endline "Invalid resume name. Use 1-64 letters, digits, underscores or hyphens."; exit 2
+    | true ->
+      match read key with
+      | Error "ENOENT" -> []
+      | Error error -> fail (S.append "Cannot read saved chat - " error)
+      | Ok data ->
+        match Wire.Json.parse data with
+        | Ok (J.Array items) ->
+          (match valid_history items with
+           | true -> L.rev items
+           | false -> fail "Invalid saved chat")
+        | _ -> fail "Invalid saved chat"
+
+let commit history =
+  match name () with
+  | "" -> history
+  | key ->
+    match write key (Wire.Json.to_string (J.Array (L.rev history))) with
+    | Ok _ -> history
+    | Error error -> fail (S.append "Cannot save chat - " error)

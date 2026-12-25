@@ -29,7 +29,7 @@ export function http(path, body) {
   const port = process.env.PORT || '7790'
   if (!/^\d{1,5}$/.test(port) || !/^(\/[a-f0-9-]{36}(\/(messages|rename|fork|stop))?)?$/.test(path)) return ''
   const args = ['-q', '--noproxy', '*', '-sS', '--max-time', '500']
-  if (body) args.push('-H', 'X-Prigh: 1', '-H', 'Content-Type: application/json', '--data-binary', '@-')
+  if (body) args.push('-H', 'X-Sigh: 1', '-H', 'Content-Type: application/json', '--data-binary', '@-')
   args.push('http://127.0.0.1:' + port + '/api/sessions' + path)
   const child = spawnSync('curl', args, {
     input: Buffer.from(body, 'latin1'), maxBuffer: 16 * 1024 * 1024,

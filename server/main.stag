@@ -393,7 +393,7 @@ let main =
     | "GET", [""; ""] -> r.reply 200 "text/html" (asset "index.html")
     | "GET", [""; "index.html"] -> r.reply 200 "text/html" (asset "index.html")
     | "GET", [""; "style.css"] -> r.reply 200 "text/css" (asset "style.css")
-    | "GET", [""; "wire"; "host.mjs"] -> r.reply 200 "text/javascript" (asset "wire.mjs")
+    | "GET", [""; "stag-web"; "web"; "host.mjs"] -> r.reply 200 "text/javascript" (asset "stag-web.mjs")
     | "GET", [""; "web.mjs"] -> r.reply 200 "text/javascript" (asset "web.mjs")
     | "GET", [""; "api"; "sessions"] ->
       json r 200 (J.Array (L.map summary sessions.*))

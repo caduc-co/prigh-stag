@@ -21,9 +21,11 @@ $(NODE_APPS): compiler
 	$(DRIVER) compile --target=js -o dist/$@.mjs $@
 
 web: compiler
-	$(DRIVER) compile --target=$(WEB_TARGET) -o dist/web.mjs web
+	$(DRIVER) compile --target=$(WEB_TARGET) -o dist/web.mjs sigh_web
 	cp web/index.html web/style.css dist/
-	cp wire/host.mjs dist/wire.mjs
+	cp stag-web/web/host.mjs dist/stag-web.mjs
 
 test: all
+	$(DRIVER) compile --target=js -o dist/wire_test.mjs wire_test
+	node dist/wire_test.mjs
 	node --test test/*.test.mjs $(wildcard */test.mjs)

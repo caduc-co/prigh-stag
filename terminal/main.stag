@@ -39,7 +39,7 @@ let send_message history turn active resume =
     finish (S.concat "" (L.rev parts.*)) reply;
     match reply with
     | "" -> resume None
-    | _ -> resume (Some (L.append [message "assistant" reply] pending, reply))
+    | _ -> resume (Some (Resume.commit (L.append [message "assistant" reply] pending), reply))
   in
   match streaming () with
   | true -> stream_agent input active receive complete
@@ -52,7 +52,7 @@ external read_image : string -> string = "readImage" [@@js]
 
 let image_turn args images =
   match args with
-  | [] | ["--image"] -> prerr_endline "Usage: prigh --image FILE [--image FILE] PROMPT"; exit 2
+  | [] | ["--image"] -> prerr_endline "Usage: sigh --image FILE [--image FILE] PROMPT"; exit 2
   | Cons * ("--image", Cons * (file, rest)) ->
     (match Int.gt (L.length images) 2, read_image file with
      | true, _ | _, "" -> prerr_endline "Expected up to three PNG or JPEG files, 3 MiB total"; exit 2
@@ -60,7 +60,7 @@ let image_turn args images =
   | _ ->
     let turn = J.Object [("role", J.Text "user"); ("content", J.Text (S.concat " " args));
       ("images", J.Array (L.rev images))] in
-    send_message [] turn false (fun result -> match result with Some _ -> () | None -> exit 1)
+    send_message (Resume.load ()) turn false (fun result -> match result with Some _ -> () | None -> exit 1)
 
 let compact history =
   match history with
@@ -74,7 +74,7 @@ let compact history =
     | "" -> prerr_endline "Compaction failed. Previous history retained."; history
     | _ ->
       display summary;
-      [message "assistant" summary; message "user" "Summarise our previous conversation."]
+      Resume.commit [message "assistant" summary; message "user" "Summarise our previous conversation."]
 
 let turn history line active count resume =
   send history (Goals.prepare line) active (fun result ->
@@ -100,7 +100,7 @@ let prompt history =
   | Some "/status" -> review "status"; prompt history
   | Some "/log" -> review "log"; prompt history
   | Some "/compact" -> prompt (compact history)
-  | Some "/new" -> Goals.reset (); prompt []
+  | Some "/new" -> Goals.reset (); prompt (Resume.commit [])
   | Some "" -> prompt history
   | Some line ->
     match Jobs.handle line with
@@ -119,13 +119,13 @@ let prompt history =
 let _ =
   match argv () with
   | [] ->
-    print_endline "Prigh   /diff   /status   /log   /bg   /jobs   /output   /input   /eof   /kill   /goal   /remind   /compact   /new   /quit";
-    prompt []
+    print_endline "Sigh   /diff   /status   /log   /bg   /jobs   /output   /input   /eof   /kill   /goal   /remind   /compact   /new   /quit";
+    prompt (Resume.load ())
   | Cons * ("--image", args) -> image_turn (L.append ["--image"] args) []
   | ["--sessions"] -> Web_client.list_sessions ()
   | ["--session"] -> prerr_endline "Expected session ID or new"; exit 1
   | Cons * ("--session", Cons * (id, args)) -> Web_client.connect id args
   | args ->
-    send [] (Core.String.concat " " args) false (fun result -> match result with
+    send (Resume.load ()) (Core.String.concat " " args) false (fun result -> match result with
     | Some _ -> ()
     | None -> exit 1)

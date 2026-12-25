@@ -70,7 +70,7 @@ for (const provider of ['openai', 'anthropic', 'responses']) {
         : last.messages.filter(m => m.role === 'tool').map(m => [m.tool_call_id, m.content])
     assert.deepEqual(results[0], ['call_1', '[Earlier tool output omitted]'])
     assert.equal(results[1][0], 'call_2')
-    assert.match(results[1][1], /Prigh in Stag/)
+    assert.match(results[1][1], /Sigh in Stag/)
     assert.match(reportOnly.stderr, /Usage: input=4 output=2 total=6/)
 
     const reported = await run({PRIGH_USAGE: '1', PRIGH_TOKEN_BUDGET: '13'})

@@ -1,0 +1,57 @@
+module J = Serialization.Json
+module W = Wire.Json
+module S = Core.String
+
+let double n s =
+  match n with
+  | 0 -> s
+  | _ -> double (Int.sub n 1) (S.append s s)
+
+let check name ok =
+  match ok with
+  | true -> ()
+  | false -> raise (Failure name)
+
+let roundtrip raw =
+  match W.parse raw with
+  | Error e -> raise (Failure e.message)
+  | Ok value -> check "round trip" (S.equal raw (W.to_string value))
+
+let invalid raw =
+  match W.parse raw, J.parse raw with
+  | Error x, Error y ->
+    check "offset" (Int.equal x.offset y.offset);
+    check "diagnostic" (S.equal x.message y.message)
+  | _ -> raise (Failure "accepted invalid input")
+
+let reject value =
+  match W.to_string value with
+  | exception Failure _ -> ()
+  | _ -> raise (Failure "encoded invalid JSON")
+
+let main : unit =
+  let a = double 10 "abcd" in
+  let b = double 10 "1234" in
+  let bad = Core.Char.to_string (Core.Char.of_code_exn 255) in
+  let prefix = S.concat "" ["[\""; a; "\",\""; b; "\","] in
+  roundtrip (S.concat "" [prefix; "{\"\":\"\",\"0\":[\"\\\"\",\"\\\\\",\"λ\",\""; a; "\"]},-0.123e+9]"]);
+  roundtrip (S.concat "" ["{\""; a; "\":\""; b; "\"}"]);
+  roundtrip (S.concat "" ["\""; a; "\\u000a\""]);
+  invalid (S.append prefix "{\"a\":1,\"\\u0061\":2}]");
+  invalid (S.append prefix "01]");
+  invalid (S.append prefix "\"\\uD800\"]");
+  invalid (S.concat "" [prefix; "\""; bad; "\"]"]);
+  invalid (S.concat "" ["\""; a; "\n\""]);
+  reject (J.Array [J.Text a; J.Number "1e"]);
+  reject (J.Object [("x", J.Text a); ("x", J.Null)]);
+  reject (J.Text (S.append a bad));
+  let nest n value =
+    match n with
+    | 0 -> value
+    | _ -> nest (Int.sub n 1) (J.Array [value])
+  in
+  reject (nest 129 (J.Text a));
+  invalid (S.concat "" [double 7 "["; "[\""; a; "\"]"; double 7 "]"]);
+  let image = double 10 a in
+  roundtrip (S.concat "" ["[\"data:image/png;base64,"; image; "\",\"\",\""; image; "\"]"]);
+  print_endline "wire tests passed"

@@ -3,7 +3,53 @@ module S = Core.String
 module Int = Core.Int
 module L = Core.List
 module M = Markdown
-external request : string -> string -> string -> (int -> string -> unit) -> unit = "request" [@@js]
+module Fetch = Web.Fetch
+module Timer = Web.Timer
+
+let current_poll = Ptr.make (fun (_ : unit) -> ())
+let cancel_poll (_ : unit) = current_poll.* ()
+
+let request method url body done_ =
+  let polling = S.equal method "GET" in
+  let headers =
+    match polling with
+    | true -> []
+    | false -> [("X-Sigh", "1"); ("Content-Type", "application/json")]
+  in
+  let active = Ptr.make true in
+  let clear = Ptr.make (fun (_ : unit) -> ()) in
+  let receive handle status _ =
+    let output = Core.Buffer.create () in
+    let finish code =
+      active.* <- false;
+      clear.* ();
+      Fetch.abort handle;
+      done_ code (Core.Buffer.contents output)
+    in
+    let next kind chunk =
+      match kind with
+      | 0 -> finish status
+      | 1 -> Core.Buffer.add_string output chunk; Fetch.read handle next
+      | _ -> finish 0
+    in
+    match status with
+    | 0 -> finish 0
+    | _ -> Fetch.read handle next
+  in
+  let handle = Fetch.start method url (Fetch.headers headers) body
+    (fun h status metadata -> receive h status metadata) in
+  let abort _ = active.* <- false; Fetch.abort handle in
+  let timeout _ =
+    match active.* with
+    | true -> abort (); done_ 0 ""
+    | false -> ()
+  in
+  let timer = Timer.after (match polling with true -> 15000 | false -> 1800000) timeout in
+  clear.* <- (fun _ -> Timer.clear timer);
+  match polling with
+  | false -> ()
+  | true -> current_poll.* <- (fun _ -> Timer.clear timer; abort ())
+
 external encode : string -> string = "encodePath" [@@js]
 external html : string -> string -> bool -> unit = "html" [@@js]
 external label : string -> string -> unit = "label" [@@js]
@@ -21,13 +67,26 @@ external input : unit -> string = "input" [@@js]
 external fill : string -> unit = "fill" [@@js]
 external reveal : string -> unit = "reveal" [@@js]
 external focus : unit -> unit = "focusInput" [@@js]
-external cancel_poll : unit -> unit = "cancelPoll" [@@js]
+
 external bind : (string -> string -> unit) -> (string -> bool -> bool -> bool -> bool) -> (bool -> unit) -> unit = "bind" [@@js]
 
 external picker : bool -> unit = "picker" [@@js]
 external choose_images : unit -> unit = "chooseImages" [@@js]
 external bind_images : (((string -> unit) -> unit) -> string -> int -> unit) -> unit = "bindImages" [@@js]
 external base64_size : string -> string -> int = "base64Size" [@@js]
+
+module App = Vision.App
+module V = Vision.View
+module I = Sink.Incr
+
+let set_connection = Ptr.make (fun (_ : bool) -> ())
+
+let connection ctx =
+  let state = I.Var.create (App.state ctx) "Connecting…" in
+  set_connection.* <- (fun online ->
+    App.dispatch ctx (fun _ ->
+      I.Var.set state (match online with true -> "Connected" | false -> "Reconnecting…")));
+  I.map (I.Var.watch state) V.text
 
 let api = "/api/sessions"
 let path id = M.join [api; "/"; encode id]
@@ -125,7 +184,7 @@ let message index button role content pictures =
   let cls = match role with "user" -> "user" | _ -> "assistant" in
   let body = match role with
     | "user" -> S.append (M.escape content) (thumbnails false pictures)
-    | _ -> M.join ["<strong class=\"author\">Prigh</strong>"; M.render content]
+    | _ -> M.join ["<strong class=\"author\">Sigh</strong>"; M.render content]
   in
   let attrs = match index with "" -> "" | _ -> M.join [" id=\"message-"; index; "\" tabindex=\"-1\""] in
   M.join ["<article class=\""; cls; "\""; attrs; ">"; button; body; "</article>"]
@@ -293,9 +352,9 @@ let guarded generation verb url body success failure =
     | true ->
       let connected = Int.gt status 0 in
       toggle "offline" (match connected with true -> false | false -> true);
-      label "status" (match connected with true -> "Connected" | false -> "Reconnecting…");
+      set_connection.* connected;
       match status, Wire.Json.parse raw with
-      | 0, _ -> failure "Could not reach Prigh. Check your connection."
+      | 0, _ -> failure "Could not reach Sigh. Check your connection."
       | 204, _ -> success raw J.Null
       | 200, Error _ ->
         (match verb with "DELETE" -> success raw J.Null | _ -> failure "Invalid server response")
@@ -695,4 +754,16 @@ let key k modifier shift typing =
   | _ -> false
 
 let tick regular = match regular, busy.* with false, false -> () | _ -> poll ()
-let main = bind_images add_image; bind action key tick; controls (); poll (); check_files ()
+let suggestions ctx =
+  let idea caption prompt =
+    V.button caption (App.event ctx (fun _ -> action "prompt" prompt))
+  in
+  I.return (App.state ctx) (V.block "ideas" [
+    idea "⌘  Explore project" "Give me a tour of this project and explain how the main components fit together.";
+    idea "✓  Review changes" "Review my changes and flag any likely regressions.";
+    idea ">_  Debug an error" "Help me debug this error: "])
+
+let main =
+  let _status = Vision_web.Dom.mount "status" connection in
+  let _suggestions = Vision_web.Dom.mount "suggestions" suggestions in
+  bind_images add_image; bind action key tick; controls (); poll (); check_files ()

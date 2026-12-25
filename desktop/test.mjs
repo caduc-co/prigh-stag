@@ -44,14 +44,14 @@ NODE`}
   const url = args.match(/^--app=(http:\/\/127\.0\.0\.1:[1-9]\d*)$/m)[1]
   const profile = args.match(/^--user-data-dir=(.+)$/m)[1]
   assert.ok(existsSync(profile))
-  assert.match(await (await fetch(url)).text(), /<title>Prigh<\/title>/)
+  assert.match(await (await fetch(url)).text(), /<title>Sigh<\/title>/)
   if (real) {
     await until(child, async () => {
       const file = profile + '/DevToolsActivePort'
       if (!existsSync(file)) return
       const port = parseInt(readFileSync(file, 'utf8'))
       const pages = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json()
-      return pages.some(page => page.url === url + '/' && page.title === 'Prigh')
+      return pages.some(page => page.url === url + '/' && page.title === 'Sigh')
     })
   } else {
     const post = async (path, data) => (await fetch(url + '/api/sessions' + path, {

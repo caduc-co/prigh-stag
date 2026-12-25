@@ -1,0 +1,1 @@
+(executable (name wire_test) (libraries wire serialization))

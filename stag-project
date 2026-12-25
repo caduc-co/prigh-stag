@@ -1,1 +1,1 @@
-(ignored_dirs stag-stdlib/native dist)
+(ignored_dirs stag-stdlib/native dist sink/bench sink/harness sink/sweeps sink/test vision/api vision/backend vision/client vision/demo vision/prerender vision/service vision/test stag-web/test stag-web/http)

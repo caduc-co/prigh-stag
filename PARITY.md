@@ -1,4 +1,4 @@
-# Prigh parity checklist
+# Sigh parity with Prigh
 
 This checklist began with a comparison of `0fcc6e6` against `../prigh` at `fbef0d78`. README line numbers refer to the reference. Reference module paths below are relative to its `backend/lib/` unless stated otherwise. Port paths are relative to this repo.
 
@@ -24,7 +24,7 @@ Each box tracks acceptance criteria for an area of the port. Evidence describes 
 ## Clients and extensions
 
 - [ ] **Terminal UI** — `terminal/main.stag` offers optional line editing and path completion via `--tui`. In a PTY, complete an @path, resize during a reply and cancel without losing the draft (README 1957, 1998, reference `frontend/tui/tmux-test/`).
-- [ ] **Web workspace** — `web/main.stag` polls for previews and renders chat via `web/markdown.stag`. File selection, per-chat drafts and image attachments are implemented. Verify both against a live provider. Run a command in the embedded terminal and reconnect to it (reference `frontend/web/lib/files_view.ml`, `drops.ml`, `terminal_view.ml`).
+- [ ] **Web workspace** — Vision renders prompts and connection state. Migrate the remaining views and platform bindings. `web/main.stag` polls for previews and renders chat via `web/markdown.stag`. File selection, per-chat drafts and image attachments are implemented. Verify both against a live provider. Run a command in the embedded terminal and reconnect to it (reference `frontend/web/lib/files_view.ml`, `drops.ml`, `terminal_view.ml`).
 - [ ] **ACP interaction** — Beyond history and edit permissions, selection and image input are tested. Observe tool updates, deny an editor permission request and verify no edit occurred (README 1710–1720, `acp/acp_tool_call.ml`).
 - [ ] **Delegation** — Opt-in read-only children and batch tasks exist (`delegate/main.stag`, `test/extensions.test.mjs`). Fork a background child with prior context, steer it, inspect progress and cancel it while the parent continues (`tools/subagent_fork.ml`, `agent/subagent_inbox.ml`).
 - [x] **Skills and MCP** (`test/skillpaths.test.mjs`, `mcp/test.mjs`) — Workspace skill discovery and explicit stdio MCP list/call exist (`agent/skills.stag`, `mcp/main.stag`). Test home, ancestor and project definitions with the same name. Verify nearest wins, manual skills stay hidden from the model and configured HTTP MCP servers can list and invoke tools (JSON transport is implemented) (README 3302–3348).

@@ -19,7 +19,7 @@ export function forgeSend(base, path, scheme, method, body, done) {
   }
 
   async function request() {
-    const headers = { Accept: 'application/json', 'User-Agent': 'prigh' }
+    const headers = { Accept: 'application/json', 'User-Agent': 'sigh' }
     const token = process.env.PRIGH_FORGE_TOKEN
     if (token) headers.Authorization = scheme + ' ' + token
     if (body) headers['Content-Type'] = 'application/json'

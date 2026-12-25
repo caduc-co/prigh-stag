@@ -21,4 +21,4 @@ let _ =
   | [] -> start_server "0" ready (fun _unit ->
       prerr_endline "Desktop server stopped unexpectedly";
       shutdown false)
-  | _ -> prerr_endline "Usage: prigh [-cwd DIR] desktop"; exit 1
+  | _ -> prerr_endline "Usage: sigh [-cwd DIR] desktop"; exit 1

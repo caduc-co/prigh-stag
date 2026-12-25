@@ -85,16 +85,17 @@ export function cancel(key) {
   child?.kill('SIGKILL')
 }
 
-export function run(key, cwd, history, propose, expire, done) {
+export function run(key, cwd, history, receive, propose, expire, done) {
   const workspace = utf8(cwd)
+  const stream = process.env.PRIGH_STREAM !== '0'
   let child
   const fail = message => done({ $tag: 'Error', _0: bytes(message) })
   try {
-    const env = { ...process.env, PRIGH_WORKSPACE: workspace, PRIGH_APPROVAL_FD: '4', PRIGH_STREAM: '0' }
+    const env = { ...process.env, PRIGH_WORKSPACE: workspace, PRIGH_APPROVAL_FD: '4', PRIGH_STREAM: stream ? '1' : '0' }
     delete env.PRIGH_INTERACTIVE
     child = spawn(process.execPath, [resolve(process.argv[1], '../agent.mjs')], {
       cwd: workspace, env,
-      stdio: ['pipe', 'pipe', 'inherit', 'ignore', 'pipe']
+      stdio: ['pipe', 'pipe', 'inherit', stream ? 'pipe' : 'ignore', 'pipe']
     })
   } catch (error) {
     fail(error.message)
@@ -102,6 +103,21 @@ export function run(key, cwd, history, propose, expire, done) {
   }
   children.set(key, child)
   let output = '', failure
+  if (stream) {
+    // Keep draining fd 3 after the terminal's 1 MiB preview limit.
+    let pending = '', remaining = 1024 * 1024
+    const preview = child.stdio[3]
+    preview.on('error', () => { remaining = 0 })
+    preview.setEncoding('latin1').on('data', chunk => {
+      if (remaining <= 0 || children.get(key) !== child || failure) return
+      const lines = (pending + chunk.slice(0, remaining)).split('\n')
+      remaining -= chunk.length
+      pending = lines.pop()
+      for (const line of lines) {
+        if (isUtf8(Buffer.from(line, 'latin1'))) receive(line)
+      }
+    })
+  }
   const pipe = child.stdio[4]
   function abort() {
     failure = 'Invalid approval channel'
@@ -132,7 +148,7 @@ export function run(key, cwd, history, propose, expire, done) {
     if (child.timer || buffer) failure = 'Incomplete approval exchange'
     clearTimeout(child.timer)
     if (failure || code !== 0) fail(failure || 'Agent exited with ' + (signal || code))
-    else done({ $tag: 'Ok', _0: bytes(output) })
+    else done({ $tag: 'Ok', _0: bytes(output.replace(/\r?\n$/, '')) })
   })
   child.stdin.end(utf8(history) + '\n')
 }

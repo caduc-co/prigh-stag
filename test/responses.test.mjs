@@ -68,7 +68,7 @@ test('Responses translates history, tools and multiple calls and outputs', async
   assert.equal(url, '/v1/responses')
   assert.equal(auth, 'Bearer test-only')
   assert.equal(body.model, 'test-model')
-  assert.equal(body.stream, false)
+  assert.equal(body.stream, true)
   assert.equal(body.instructions, 'First\nSecond')
   assert.equal(body.messages, undefined)
   assert.deepEqual(body.input, history.slice(2))

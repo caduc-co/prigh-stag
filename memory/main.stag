@@ -8,7 +8,7 @@ external save : string -> bool = "memorySave" [@@js]
 let fail msg = prerr_endline msg; exit 1
 
 let usage (_ : unit) =
-  prerr_endline "Usage: prigh memory list|get NAME|set NAME TEXT|forget NAME|on|off";
+  prerr_endline "Usage: sigh memory list|get NAME|set NAME TEXT|forget NAME|on|off";
   exit 2
 
 let printable c =

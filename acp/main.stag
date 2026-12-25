@@ -17,7 +17,7 @@ external send : string -> unit = "send" [@@js]
 external cancel : string -> unit = "cancel" [@@js]
 external valid_key : string -> bool = "validKey" [@@js]
 external answer : string -> string -> unit = "answer" [@@js]
-external run : string -> string -> string -> (string -> bool) -> (unit -> unit) -> (result[string, string] -> unit) -> unit = "run" [@@js]
+external run : string -> string -> string -> (string -> unit) -> (string -> bool) -> (unit -> unit) -> (result[string, string] -> unit) -> unit = "run" [@@js]
 
 let field key value =
   let find fields =
@@ -292,8 +292,21 @@ let prompt id key s blocks =
     | Some user ->
       let history = cons user s.history in
       save key {cwd = s.cwd; history = s.history; active = Some id};
+      let parts = Ptr.make [] in
+      let show text =
+        match text with
+        | "" -> ()
+        | _ -> update key "agent_message_chunk" text
+      in
+      let receive line =
+        match Wire.Json.parse line with
+        | Ok (J.Object [("delta", J.Text delta)]) ->
+          parts.* <- cons delta parts.*;
+          show delta
+        | _ -> ()
+      in
       run key s.cwd (Wire.Json.to_string (J.Array (Core.List.rev history)))
-        (fun line -> propose key line) (fun _ -> decide key false)
+        receive (fun line -> propose key line) (fun _ -> decide key false)
         (fun result ->
            decide key false;
            match result with
@@ -308,7 +321,12 @@ let prompt id key s blocks =
                error id "-32603" reason
              | Ok _ ->
                save key next;
-               update key "agent_message_chunk" answer;
+               (* Tool rounds may precede the final reply. Only stdout goes into history. *)
+               let shown = S.concat "" (L.rev parts.*) in
+               (match S.ends_with answer shown, S.starts_with shown answer with
+                | true, _ -> ()
+                | _, true -> show (S.drop_prefix answer (S.length shown))
+                | _ -> show answer);
                stop id "end_turn")
 
 let with_session params action missing =
@@ -333,7 +351,7 @@ let request id method_name params =
   match method_name with
   | "initialize" ->
     reply id [("protocolVersion", J.Number "1");
-              ("agentInfo", J.Object [("name", J.Text "prigh"); ("version", J.Text "0.1.0")]);
+              ("agentInfo", J.Object [("name", J.Text "sigh"); ("version", J.Text "0.1.0")]);
               ("agentCapabilities", J.Object [("loadSession", J.Bool true);
                 ("promptCapabilities", J.Object [("image", J.Bool true); ("audio", J.Bool false);
                   ("embeddedContext", J.Bool true)]);

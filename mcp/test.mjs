@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { execFile, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -118,6 +119,30 @@ async function httpTest(dir) {
       : method === 'tools/list' ? (params.cursor ? {tools:[]} : {tools:[tool('echo')], nextCursor:'page'})
       : {content:[{type:'text', text:params.arguments.value}]}
     const error = req.url.startsWith('/rpc') ? {code:-1, message:secret} : undefined
+    if (req.url.startsWith('/sse')) {
+      res.writeHead(200, {'Content-Type':'Text/Event-Stream; charset=utf-8'})
+      res.write('\uFEFF: heartbeat\r\n\r\ndata: {"jsonrpc":"2.0","method":"notifications/message"}\n\n')
+      res.write('data: {"jsonrpc":"2.0","id":999,"result":{}}\n\n')
+      if (req.url.startsWith('/sse-timeout')) return
+      if (req.url.startsWith('/sse-reset')) {
+        await delay(10)
+        return res.destroy()
+      }
+      const reply = req.url.startsWith('/sse-error') ? {error:{code:-1, message:secret}} : {result}
+      const data = Buffer.from(JSON.stringify(reply).slice(1) + '\r\n')
+      res.write('id: event1\r\nevent: message\r\nda')
+      await delay(5)
+      res.write('ta: {"jsonrpc":"2.0","id":' + id + ',\r')
+      await delay(5)
+      res.write('\ndata:')
+      const split = Math.max(1, data.indexOf('🌊') + 2)
+      res.write(data.subarray(0, split))
+      await delay(5)
+      res.write(data.subarray(split))
+      if (req.url.startsWith('/sse-truncated')) return res.end()
+      res.write('\r\n') // Leave the stream open until the client cancels.
+      return
+    }
     res.writeHead(200, {'Content-Type':'application/json; charset=utf-8'})
     res.end(JSON.stringify({jsonrpc:'2.0', id, result, error}))
   })
@@ -128,16 +153,20 @@ async function httpTest(dir) {
     seen.length = 0
     writeFileSync(file, JSON.stringify({mcpServers:{web:{type:'http', url, headers:custom}}}))
     const {error, stdout, stderr} = await new Promise(resolve => {
-      const child = execFile(process.execPath, [join(import.meta.dirname, '../dist/mcp.mjs'), ...args],
+      // Shorten the fetch deadline only in the timeout test's child process.
+      const flags = url.includes('/sse-timeout')
+        ? ['--import', 'data:text/javascript,const timeout=AbortSignal.timeout;AbortSignal.timeout=()=>timeout(500)']
+        : []
+      const child = execFile(process.execPath, [...flags, join(import.meta.dirname, '../dist/mcp.mjs'), ...args],
         {env:{PRIGH_MCP_CONFIG:file}, timeout:10000},
         (error, stdout, stderr) => resolve({error, stdout, stderr}))
       child.stdin.end('{"value":"🌊"}')
     })
     assert.ok(!stderr.includes(secret))
     if (bad) {
-      assert.equal(error?.code, 1)
+      assert.equal(error?.code, 1, stderr)
       assert.equal(stdout, '')
-      return
+      return stderr
     }
     assert.ifError(error)
     return JSON.parse(stdout)
@@ -150,6 +179,16 @@ async function httpTest(dir) {
     assert.deepEqual(seen, [...init,'tools/call','DELETE'])
     assert.deepEqual(await run(base + '/stateless'), [{alias:'web', ...tool('echo')}])
     assert.deepEqual(seen, [...init,'tools/list','tools/list'])
+    assert.deepEqual(await run(base + '/sse'), [{alias:'web', ...tool('echo')}])
+    assert.deepEqual(seen, [...init,'tools/list','tools/list','DELETE'])
+    assert.deepEqual(await run(base + '/sse', ['call','web','echo']), {content:[{type:'text', text:'🌊'}]})
+    assert.deepEqual(seen, [...init,'tools/call','DELETE'])
+    for (const [path, message] of [['truncated','Missing MCP HTTP response'], ['error','MCP HTTP RPC error'],
+                                   ['reset','MCP HTTP request failed'], ['timeout','MCP HTTP request failed']]) {
+      const stderr = await run(base + '/sse-' + path + '?' + secret, ['list'], true)
+      assert.equal(stderr.trim(), message)
+      assert.deepEqual(seen, ['initialize'])
+    }
     for (const path of ['redirect','error','stream','rpc']) {
       await run(base + '/' + path + '?' + secret, ['list'], true)
       assert.deepEqual(seen, ['initialize'])

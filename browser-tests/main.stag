@@ -136,13 +136,13 @@ let check_approval _unit =
   visible "#deny:focus" "Deny";
   click "#stop";
   hidden "#approval" "Allow";
-  hidden "#busy" "Prigh";
+  hidden "#busy" "Sigh";
   request_edit ();
   reload ();
   visible "#deny:focus" "Deny";
   click "#deny";
   hidden "#approval" "Allow";
-  hidden "#busy" "Prigh";
+  hidden "#busy" "Sigh";
   request_edit ();
   click "#deny";
   visible "#error" "Edit denied";
@@ -239,6 +239,11 @@ let main =
   fixture "proof.txt" answer;
   fixture "example" "<proof> & before";
   visible "#sessions" "No sessions yet";
+  visible ".brand" "Sigh";
+  visible "#status" "Connected";
+  click "#suggestions button:has-text('Explore project')";
+  visible "#draft:focus" "";
+  visible "#send:enabled" "";
   fill "#draft" prompt;
   click "#send";
   check_turn ();

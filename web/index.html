@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
-<title>Prigh</title>
+<title>Sigh</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -14,7 +14,7 @@
   </symbol>
 </svg>
 <aside id="sidebar">
-  <div class="brand"><svg><use href="#mark"/></svg>Prigh</div>
+  <div class="brand"><svg><use href="#mark"/></svg>Sigh</div>
   <button id="new" data-action="new"><b>＋</b> New session <kbd>⌘ / Ctrl K</kbd></button>
   <button id="temporary" data-action="temporary" title="Kept in memory until the server stops">New temporary chat</button>
   <h2>Sessions</h2>
@@ -46,15 +46,11 @@
     <div id="welcome">
       <svg><use href="#mark"/></svg>
       <h1>What shall we build?</h1>
-      <p>Ask Prigh about your workspace or describe a change.</p>
-      <div class="ideas">
-        <button data-action="prompt" data-value="Give me a tour of this project and explain how the main components fit together."><b>⌘</b> Explore project</button>
-        <button data-action="prompt" data-value="Review my changes and flag any likely regressions."><b>✓</b> Review changes</button>
-        <button data-action="prompt" data-value="Help me debug this error: "><b>&gt;_</b> Debug an error</button>
-      </div>
+      <p>Ask Sigh about your workspace or describe a change.</p>
+      <div id="suggestions"></div>
     </div>
     <div id="messages" role="log" aria-label="Conversation"></div>
-    <div id="busy" role="status" hidden>Prigh is working<span>…</span></div>
+    <div id="busy" role="status" hidden>Sigh is working<span>…</span></div>
   </section>
   <footer>
     <div id="error" role="alert"></div>
@@ -76,7 +72,7 @@
     </div>
     <div id="attachments" aria-live="polite"></div>
     <form id="composer">
-      <textarea id="draft" aria-label="Message Prigh" placeholder="Message Prigh…" rows="1"></textarea>
+      <textarea id="draft" aria-label="Message Sigh" placeholder="Message Sigh…" rows="1"></textarea>
       <button id="stop" type="button" data-action="stop" aria-label="Stop generation" hidden>Stop</button>
       <button id="send" type="submit" aria-label="Send message" disabled>↑</button>
     </form>
@@ -155,7 +151,6 @@ function resize() {
   draft.style.height = 'auto'
   draft.style.height = draft.scrollHeight + 'px'
 }
-let pollController
 globalThis.__stag_externals = {
   picker: open => open ? el('picker').showModal() : el('picker').close(),
   chooseImages: () => el('upload').click(),
@@ -179,17 +174,6 @@ globalThis.__stag_externals = {
       e.preventDefault()
       files(e.clipboardData.files)
     }
-  },
-  cancelPoll() { pollController?.abort() },
-  request(method, path, body, done) {
-    const options = {method, signal: AbortSignal.timeout(method === 'GET' ? 15000 : 1800000)}
-    if (method === 'GET') {
-      pollController = new AbortController()
-      options.signal = AbortSignal.any([options.signal, pollController.signal])
-    } else options.headers = {'X-Prigh':'1','Content-Type':'application/json'}
-    if (body) options.body = str(body)
-    fetch(str(path), options).then(async r => [BigInt(r.status), bytes(await r.text())])
-      .then(args => done(...args), () => done(0n, ''))
   },
   encodePath: s => encodeURIComponent(str(s)),
   html(id, value, force) {

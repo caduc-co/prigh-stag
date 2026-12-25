@@ -231,7 +231,7 @@ export function serve(handle) {
         verb: req.method, path,
         port: String(req.socket.localPort), host: headers.host?.join(',') ?? '',
         origin: headers.origin ? headers.origin.join(',') || 'invalid' : '',
-        token: req.headers['x-prigh'] ?? '',
+        token: req.headers['x-sigh'] ?? req.headers['x-prigh'] ?? '',
         body: Buffer.concat(chunks).toString('latin1'), reply
       })
     } catch (error) {

@@ -10,7 +10,7 @@ external send : string -> unit = "mcpSend" [@@js]
 external close : unit -> unit = "mcpClose" [@@js]
 
 external check_http : string -> string -> unit = "mcpCheckHttp" [@@js]
-external http : string -> string -> string -> (string -> unit) -> unit = "mcpHttp" [@@js]
+external http : string -> string -> string -> bool -> (string -> string) -> (string -> unit) -> unit = "mcpHttp" [@@js]
 
 let fail msg =
   prerr_endline msg;
@@ -68,19 +68,44 @@ let validate pair =
 let message pairs =
   J.to_string (J.Object (L.append [("jsonrpc", J.Text "2.0")] pairs))
 
+(* Only a blank line commits an SSE event. Ignore notifications and other ids. *)
+let stream_line expected =
+  let data = Ptr.make [] in
+  let add value = data.* <- L.append [value] data.*; "" in
+  fun line ->
+    match line with
+    | "" ->
+      let raw = S.concat "\n" (L.rev data.*) in
+      data.* <- [];
+      (match J.parse raw with
+       | Ok (J.Object pairs) ->
+         (match L.assoc S.equal "method" pairs, L.assoc S.equal "id" pairs with
+          | None, Some (J.Number id) ->
+            (match S.equal id expected with true -> raw | false -> "")
+          | _ -> "")
+       | _ -> "")
+    | "data" -> add ""
+    | _ ->
+      match S.starts_with "data:" line with
+      | false -> ""
+      | true ->
+        match S.starts_with "data: " line with
+        | true -> add (S.drop_prefix line 6)
+        | false -> add (S.drop_prefix line 5)
+
 let session server ready =
   let url = endpoint server in
   let extra = Ptr.make [] in
-  let transmit address body callback =
+  let transmit address body expected callback =
     let base = [("Accept", J.Text "application/json, text/event-stream");
                 ("Content-Type", J.Text "application/json")] in
     let h = L.append base (L.append extra.* (headers server)) in
-    http address (J.to_string (J.Object h)) body callback
+    http address (J.to_string (J.Object h)) body (Bool.not (S.equal expected "")) (stream_line expected) callback
   in
   let finish next =
     match url, L.assoc S.equal "Mcp-Session-Id" extra.* with
     | None, _ -> close (); next ()
-    | Some address, Some _ -> transmit address "" (fun ignored -> next ())
+    | Some address, Some _ -> transmit address "" "" (fun ignored -> next ())
     | _, _ -> next ()
   in
   let emit pairs callback =
@@ -103,7 +128,12 @@ let session server ready =
           | Some (J.Number code), _ -> fail (S.append "MCP HTTP status " code)
           | _ -> fail "Invalid MCP HTTP response"
       in
-      transmit address body received
+      let expected =
+        match L.assoc S.equal "id" pairs with
+        | Some (J.Number id) -> id
+        | _ -> ""
+      in
+      transmit address body expected received
   in
   let counter = Ptr.make 0 in
   let pending = Ptr.make (fun ignored -> ()) in
@@ -132,14 +162,14 @@ let session server ready =
     let response data =
       match url, data with
       | None, _ -> ()
-      | Some _, "" -> fail "Expected application/json MCP response"
+      | Some _, "" -> fail "Missing MCP HTTP response"
       | Some _, _ -> receive data
     in
     emit [("id", J.Number (Int.to_string counter.*)); ("method", J.Text name);
           ("params", J.Object params)] response
   in
   (match url with | None -> connect (J.to_string server) receive | Some _ -> ());
-  let info = J.Object [("name", J.Text "prigh"); ("version", J.Text "1")] in
+  let info = J.Object [("name", J.Text "sigh"); ("version", J.Text "1")] in
   let initialized result =
     (match field result "protocolVersion" with
      | Some (J.Text version) ->

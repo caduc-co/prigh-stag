@@ -15,7 +15,7 @@ async function run(t, provider, respond, stream = true) {
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
-  const prefix = provider.toUpperCase()
+  const prefix = provider === 'responses' ? 'OPENAI' : provider.toUpperCase()
   const child = spawn(process.execPath, ['dist/agent.mjs'], {
     stdio: ['pipe', 'pipe', 'pipe', stream ? 'pipe' : 'ignore'],
     timeout: 10000,
@@ -41,6 +41,43 @@ async function run(t, provider, respond, stream = true) {
 }
 
 const data = obj => 'data: ' + JSON.stringify(obj) + '\r\n\r\n'
+test('Responses only executes completed tool calls and previews text before completion', async t => {
+  const done = output => data({type:'response.completed', response:{status:'completed', output}})
+  function respond(res, round) {
+    res.writeHead(200, {'Content-Type':'text/event-stream'})
+    if (round === 1) {
+      res.write(data({type:'response.function_call_arguments.delta', delta:'{"path":'}))
+      return res.end(done([{type:'function_call', name:'read', call_id:'a1',
+        arguments:JSON.stringify({path:'agent/stag'})}]))
+    }
+    respond.resume = () => res.end(done([{type:'message', role:'assistant',
+      content:[{type:'output_text',text:'Hello λ'}]}]))
+    res.write(data({type:'response.output_text.delta',delta:'Hello λ'}))
+  }
+  const result = await run(t,'responses',respond)
+  assert.equal(result.code,0,result.stderr)
+  assert.equal(result.stdout,'Hello λ\n')
+  assert.deepEqual(JSON.parse(result.preview),{delta:'Hello λ'})
+  assert.equal(result.requests.length,2)
+  assert.ok(result.requests.every(r => r.stream === true))
+  const output = result.requests[1].input.at(-1)
+  assert.equal(output.call_id,'a1')
+  assert.match(output.output,/executable/)
+})
+
+for (const end of ['response.failed','response.incomplete','[DONE]']) {
+  test('Responses discards partial calls on ' + end, async t => {
+    const result = await run(t,'responses',res => {
+      res.writeHead(200, {'Content-Type':'text/event-stream'})
+      res.write(data({type:'response.output_item.done',item:{type:'function_call',name:'read'}}))
+      res.end(end === '[DONE]' ? 'data: [DONE]\n\n' : data({type:end}))
+    })
+    assert.equal(result.code,1)
+    assert.equal(result.stdout,'')
+    assert.equal(result.requests.length,1)
+  })
+}
+
 const choice = delta => data({choices: [{index: 0, delta}]})
 const start = content_block => data({type: 'content_block_start', index: 0, content_block})
 const delta = delta => data({type: 'content_block_delta', index: 0, delta})

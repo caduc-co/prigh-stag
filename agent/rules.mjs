@@ -1,17 +1,32 @@
 import * as fs from 'node:fs'
 import path from 'node:path'
 
-export function agentRules(target) {
-  const file = process.env.PRIGH_RULES
-  if (!file) return '{}'
+const text = s => Buffer.from(s, 'latin1').toString()
+const bytes = s => Buffer.from(s).toString('latin1')
+
+export const rulesAbsolute = file => path.isAbsolute(text(file))
+export const rulesResolve = (root, target) => bytes(path.resolve(text(root), text(target)))
+
+export function rulesRegularSize(file) {
   try {
-    if (!path.isAbsolute(file)) return ''
-    const stat = fs.lstatSync(file)
-    if (!stat.isFile() || stat.size > 1024 * 1024) return ''
-    const root = fs.realpathSync(process.env.PRIGH_WORKSPACE || '.')
-    if (path.resolve(root, Buffer.from(target, 'latin1').toString()) === fs.realpathSync(file))
-      return ''
-    const data = fs.readFileSync(file)
+    const stat = fs.lstatSync(text(file), {bigint:true})
+    return stat.isFile() ? stat.size : -1n
+  } catch {
+    return -1n
+  }
+}
+
+export function rulesRealpath(file) {
+  try {
+    return bytes(fs.realpathSync(text(file)))
+  } catch {
+    return ''
+  }
+}
+
+export function rulesReadUtf8(file) {
+  try {
+    const data = fs.readFileSync(text(file))
     new TextDecoder('utf8', {fatal:true}).decode(data)
     return data.toString('latin1')
   } catch {

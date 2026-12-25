@@ -89,7 +89,7 @@ let discover (_ : unit) =
   in
   let scan base =
     L.iter (fun root -> visit base 4 (S.append root "/skills") "skills")
-      [".prigh"; ".claude"; ".agents"]
+      [".sigh"; ".prigh"; ".claude"; ".agents"]
   in
   scan "";
   (match skill_bases () with

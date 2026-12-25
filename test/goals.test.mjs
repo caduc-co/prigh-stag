@@ -79,9 +79,9 @@ test('reminder intervals, default repeats, removal and reset', async t => {
   const {requests, output} = await run(t, ['/remind every 0 invalid', '/remind stop check',
     '/remind every 2 inspect', '/remind', 'start', '/remind rm r1', 'next',
     '/remind off', '/remind stop 1 once', 'again', '/new', 'end'])
-  assert.deepEqual(requests.map(last), ['start', '[prigh reminder: r1] check',
-    '[prigh reminder: r1] check\n[prigh reminder: r2] inspect', '[prigh reminder: r1] check',
-    'next\n[prigh reminder: r2] inspect', 'again', '[prigh reminder: r3] once', 'end'], output)
+  assert.deepEqual(requests.map(last), ['start', '[sigh reminder: r1] check',
+    '[sigh reminder: r1] check\n[sigh reminder: r2] inspect', '[sigh reminder: r1] check',
+    'next\n[sigh reminder: r2] inspect', 'again', '[sigh reminder: r3] once', 'end'], output)
   assert.ok(!requests.some(hasGoal))
 })
 

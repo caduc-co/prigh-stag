@@ -2,7 +2,32 @@ module J = Serialization.Json
 module S = Core.String
 module L = Core.List
 
-external load : string -> string = "agentRules" [@@js]
+external env : string -> string = "agentEnv" [@@js]
+external absolute : string -> bool = "rulesAbsolute" [@@js]
+external regular_size : string -> int = "rulesRegularSize" [@@js]
+external realpath : string -> string = "rulesRealpath" [@@js]
+external resolve : string -> string -> string = "rulesResolve" [@@js]
+external read_utf8 : string -> string = "rulesReadUtf8" [@@js]
+
+(* Empty input fails JSON parsing, so failed filesystem checks deny the edit. *)
+let load target =
+  match env "PRIGH_RULES" with
+  | "" -> "{}"
+  | file ->
+    match absolute file with
+    | false -> ""
+    | true ->
+      let size = regular_size file in
+      match Int.lt size 0, Int.gt size 1048576 with
+      | false, false ->
+        let workspace = match env "PRIGH_WORKSPACE" with "" -> "." | dir -> dir in
+        (match realpath workspace, realpath file with
+         | "", _ | _, "" -> ""
+         | root, config ->
+           match S.equal (resolve root target) config with
+           | true -> ""
+           | false -> read_utf8 file)
+      | _ -> ""
 
 let stronger a b =
   match a, b with

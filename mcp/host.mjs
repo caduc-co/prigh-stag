@@ -2,6 +2,7 @@ import { validateHeaderName, validateHeaderValue } from 'node:http'
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
+import { Readable } from 'node:stream'
 import { createInterface } from 'node:readline'
 
 // Stag strings carry UTF-8 bytes in Latin-1 code units.
@@ -44,7 +45,7 @@ export function mcpCheckHttp(rawUrl, rawHeaders) {
 }
 
 // Never surface fetch exceptions, endpoint URLs or HTTP error bodies.
-export function mcpHttp(url, rawHeaders, payload, receive) {
+export function mcpHttp(url, rawHeaders, payload, expectReply, line, receive) {
   const closing = payload === ''
   async function run() {
     const res = await fetch(text(url), {
@@ -53,10 +54,25 @@ export function mcpHttp(url, rawHeaders, payload, receive) {
       body: closing ? undefined : text(payload),
       redirect: 'error', signal: AbortSignal.timeout(closing ? 3000 : 60000)
     })
-    const json = res.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json'
+    const type = res.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
     let body = ''
-    if (!closing && res.ok && json) body = await res.text()
-    else await res.body?.cancel()
+    if (!closing && res.ok && type === 'application/json') body = await res.text()
+    else if (expectReply && res.status === 200 && type === 'text/event-stream') {
+      const input = Readable.fromWeb(res.body)
+      try {
+        let first = true
+        for await (const part of createInterface({input, crlfDelay: Infinity})) {
+          const reply = line(bytes(first ? part.replace(/^\uFEFF/, '') : part))
+          first = false
+          if (reply) {
+            body = text(reply)
+            break
+          }
+        }
+      } finally {
+        input.destroy()
+      }
+    } else await res.body?.cancel()
     return bytes(JSON.stringify({status: res.status, body, session: res.headers.get('mcp-session-id')}))
   }
   run().then(receive, () => receive('null'))
